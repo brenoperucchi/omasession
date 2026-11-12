@@ -75,6 +75,12 @@ def window_toml(fields: dict) -> str:
     return "\n".join(lines)
 
 
+# Not worth a line in the save log: a pane at the prompt or running something
+# we never resume is the ordinary case.
+QUIET_AGENT_REASONS = {"pane is at the shell prompt",
+                       "foreground program is not a program we resume"}
+
+
 def allowed_programs() -> set[str]:
     """terminalPrograms config, passed in by `omasession save` as a comma list."""
     raw = os.environ.get("OMASESSION_TERMINAL_PROGRAMS", "")
@@ -191,6 +197,16 @@ def capture(name: str = "last", clients: object | None = None) -> str:
             if argv:
                 result["argv"] = argv
                 result["cwd"] = program.get("cwd") or result.get("cwd")
+        agent = None
+        if result.get("tmux_session") and result.get("argv"):
+            found, why = R.tmux_agent(result["tmux_session"])
+            argv = R.with_agent(result["argv"], found) if found else None
+            if argv:
+                agent = found
+                result["argv"] = argv
+            elif why not in QUIET_AGENT_REASONS:
+                print(f"agent: tmux session {result['tmux_session']}: {why}",
+                      file=sys.stderr)
         cmd = R.command(result)
 
         fields = {
@@ -205,6 +221,10 @@ def capture(name: str = "last", clients: object | None = None) -> str:
             "size": c.get("size"),
             "cwd": result.get("cwd"),
             "order": orders.get(c.get("address", "")),
+            # The conversation the tmux pane held; the restore command in
+            # launch_cmd already carries it, these are for the log and panel.
+            "agent": agent["kind"] if agent else None,
+            "agent_session": agent["session"] if agent else None,
             # The browser's open profiles, so a restore reopens all of them.
             "browser_profiles": profiles.get(klass) or None,
         }
