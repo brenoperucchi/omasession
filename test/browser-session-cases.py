@@ -105,6 +105,24 @@ class UndoCloseAll(unittest.TestCase):
 
         self.assertIsNone(result.content)
 
+    def test_a_stale_navigation_between_the_closes_does_not_cut_the_run(self) -> None:
+        """Regression, 2026-11-11 reboot: 4 of 5 windows came back empty.
+
+        Chrome rewrote the navigation of a tab that was already gone between
+        two WindowClosed records. The repair read it as activity, cut the
+        trailing run there and undid only the last close (1 -> 2 windows).
+        """
+        tail = close_all_tail()
+        # Between the closes of 10 and 20: a navigation for a tab no window owns.
+        cut = next(i for i, r in enumerate(tail) if r[2] == WINDOW_CLOSED) + 1
+        data = session(*four_windows(), *tail[:cut], navigation(999), *tail[cut:])
+
+        result = S.undo_close_all(data, max_windows=4)
+
+        self.assertIsNotNone(result.content, result.reason)
+        self.assertEqual(S.open_windows(result.content),
+                         {10: 2, 20: 2, 30: 2, 40: 2})
+
     def test_never_reopens_more_windows_than_the_snapshot_had(self) -> None:
         """Only the latest closes come back: close-all's are always last."""
         data = session(*four_windows(), *close_all_tail())

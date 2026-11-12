@@ -28,6 +28,7 @@ from safe_fs import open_dir_chain, write_bytes
 SIGNATURE = b"SNSS"
 VERSION = 3
 SET_TAB_WINDOW = 0
+UPDATE_TAB_NAVIGATION = 6
 TAB_CLOSED = 16
 WINDOW_CLOSED = 17
 # What close-all leaves after the last real activity: the closes themselves,
@@ -128,8 +129,18 @@ def undo_close_all(data: bytes, max_windows: int) -> Undo:
     except ValueError as exc:
         return Undo(None, str(exc))
 
+    # Chrome also rewrites the navigation of a tab that is already gone while
+    # the windows close (a 7 KB record between two WindowClosed, measured on
+    # 2026-11-11). It says nothing about the browser still being in use, so it
+    # does not cut the run; one for a tab that is still open does.
+    live = _tab_owners(data, recs)
+
+    def noise(start: int, cid: int) -> bool:
+        return cid in SHUTDOWN_NOISE or (
+            cid == UPDATE_TAB_NAVIGATION and _first_int(data, start) not in live)
+
     tail = len(recs)
-    while tail and recs[tail - 1][2] in SHUTDOWN_NOISE:
+    while tail and noise(recs[tail - 1][0], recs[tail - 1][2]):
         tail -= 1
     run = recs[tail:]
     closes = [_first_int(data, start) for start, _, cid in run
