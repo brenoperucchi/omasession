@@ -122,7 +122,7 @@ class PanelCases(unittest.TestCase):
         self.assertIn("text: root.reportDraft", source)
         self.assertIn("before you submit", source)
         self.assertEqual(source.count("root.openPath(root.reportUrl)"), 1)
-        confirm = re.search(r'text: "Open on GitHub"(?P<body>.*?)\n\s*\}', source, re.DOTALL)
+        confirm = re.search(r'text: "Report on GitHub"(?P<body>.*?)\n\s*\}', source, re.DOTALL)
         self.assertIsNotNone(confirm)
         self.assertIn("root.openPath(root.reportUrl)", confirm.group("body"))
 

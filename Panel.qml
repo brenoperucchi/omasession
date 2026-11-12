@@ -1541,7 +1541,7 @@ Panel {
                     textFormat: Text.PlainText
                     width: parent.width
                     wrapMode: Text.WordWrap
-                    text: "Nothing has left this machine yet. Open on GitHub, at the end, puts the "
+                    text: "Nothing has left this machine yet. Report on GitHub, at the end, puts the "
                           + "title and text below in the link it opens, so GitHub and your browser "
                           + "history get them before you submit. It holds the version, the outcome and "
                           + "the flagged lines, with window titles and folders left out. The log and "
@@ -1571,7 +1571,7 @@ Panel {
                   Row {
                     spacing: Style.spacing.sm
                     Button {
-                      text: "Open on GitHub"
+                      text: "Report on GitHub"
                       bordered: true
                       focusable: true
                       onClicked: {
