@@ -471,6 +471,9 @@ def restore(spec: dict, claimed: set[str], index: int, total: int) -> bool:
     spec["_restored_address"] = win["address"]
     place(win["address"], spec)
     print(f"[{index}/{total}] {app}: restored → ws{ws}{detail}")
+    resumed = re.search(r"claude --resume ([0-9a-f]{8})-", cmd)
+    if resumed:
+        print(f"    resumes the claude conversation {resumed.group(1)}…")
     return True
 
 

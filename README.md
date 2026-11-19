@@ -148,7 +148,7 @@ back, with **Save now** and **Restore session**. Below that are five tabs:
   restore had problems, the tab gets a dot and the header says so. **Open
   log** shows the whole log. **Report a problem** gathers it with
   `omasession report` and shows, in the panel, the title and text the GitHub
-  issue would start with. Nothing leaves your machine until you press **Open on
+  issue would start with. Nothing leaves your machine until you press **Report on
   GitHub**. That opens a new-issue link carrying the title and text, so GitHub
   and your browser history get them at that point, before you submit. The
   text holds the version, the outcome and the flagged lines, with window titles

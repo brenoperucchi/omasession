@@ -30,6 +30,7 @@ installed.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
@@ -402,6 +403,156 @@ def tmux_session(pid: int) -> tuple[str | None, str | None, str]:
         if client_pid == target:
             return name, (path or None), f"tmux client {target}"
     return None, None, "tmux client not listed by list-clients (already detached?)"
+
+
+# --- agents inside a tmux pane (docs/plans/007) ---------------------------
+#
+# After a reboot tmux is empty (the user's resurrect has not saved since
+# February), so a session comes back as a shell. The program that mattered is
+# the agent, and only an agent from this closed list comes back: relaunching
+# whatever was in the foreground (a build, an `rm`) would run it again at login.
+AGENT_PROGRAMS = {"claude"}
+_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+MAX_AGENT_JSON = 64 * 1024
+
+
+def _stat_fields(pid) -> list[str] | None:
+    """Fields of /proc/<pid>/stat after the command name, starting at field 3."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return None
+    return stat.rpartition(")")[2].split()
+
+
+def _parent(pid) -> int | None:
+    fields = _stat_fields(pid)
+    try:
+        return int(fields[1]) if fields else None
+    except (IndexError, ValueError):
+        return None
+
+
+def _proc_start(pid) -> str | None:
+    """Start tick of `pid` (field 22): tells a live process from a reused pid."""
+    fields = _stat_fields(pid)
+    return fields[19] if fields and len(fields) > 19 else None
+
+
+def _claude_dir() -> Path:
+    override = os.environ.get("CLAUDE_CONFIG_DIR")
+    return Path(override) if override else Path.home() / ".claude"
+
+
+def claude_conversation(pid: int) -> tuple[dict | None, str]:
+    """The Claude Code conversation process `pid` holds, or (None, why).
+
+    `~/.claude/sessions/<pid>.json` is the process's own record, current after a
+    /clear or /resume, which the --resume in its cmdline is not (plan 007: 3 of
+    37 processes showed the old one). It is internal and undocumented, so every
+    field is checked and anything unexpected means no guess: the window then
+    comes back as before, in its folder.
+    """
+    base = _claude_dir()
+    path = base / "sessions" / f"{pid}.json"
+    try:
+        if path.stat().st_size > MAX_AGENT_JSON:
+            return None, "claude session file is larger than expected"
+        data = json.loads(path.read_text())
+    except OSError:
+        return None, f"no claude session file for pid {pid}"
+    except ValueError:
+        return None, "claude session file is not valid JSON"
+    if not isinstance(data, dict) or data.get("pid") != pid:
+        return None, "claude session file is for another process"
+    started = _proc_start(pid)
+    if started is None or str(data.get("procStart")) != started:
+        return None, "claude session file belongs to another process (pid reused)"
+    session = data.get("sessionId")
+    if not isinstance(session, str) or not _UUID.match(session):
+        return None, "claude session id is not a UUID"
+    cwd = data.get("cwd")
+    if not isinstance(cwd, str) or not os.path.isabs(cwd) or "\0" in cwd:
+        return None, "claude session has no usable folder"
+    # Only a conversation with a message has a transcript, and --resume says
+    # "No conversation found" without one. The project folder name is Claude's
+    # own rule, so look for the file instead of rebuilding it.
+    if not any((base / "projects").glob(f"*/{session}.jsonl")):
+        return None, "no transcript yet (conversation has no message)"
+    return {"session": session, "cwd": cwd}, "ok"
+
+
+def _under_herdr(pid: int) -> bool:
+    seen = set()
+    current = pid
+    for _ in range(64):
+        current = _parent(current)
+        if not current or current in seen or current == 1:
+            return False
+        seen.add(current)
+        if "herdr" in _comm(str(current)).lower():
+            return True
+    return False
+
+
+def tmux_agent(session: str) -> tuple[dict | None, str]:
+    """The agent the one pane of tmux session `session` was running, or (None, why).
+
+    Only a session with a single pane: with several, tmux would have to bring
+    the layout back too, and nothing here does that yet, so they are said in the
+    log and left alone. Returns {"kind", "session", "cwd", "shell"}.
+    """
+    try:
+        out = subprocess.run(
+            ["tmux", "list-panes", "-s", "-t", f"={session}", "-F",
+             "#{pane_pid}\t#{pane_current_path}"],
+            capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.TimeoutExpired):
+        return None, "tmux not reachable"
+    if out.returncode != 0:
+        return None, "tmux could not list that session's panes (session gone?)"
+    panes = [line.split("\t", 1)[0] for line in out.stdout.splitlines() if line]
+    if len(panes) != 1:
+        return None, (f"{len(panes)} panes in the tmux session; "
+                      f"only a session with one pane is resumed")
+    try:
+        shell_pid = int(panes[0])
+    except ValueError:
+        return None, "tmux gave no pane pid"
+    foreground = _tpgid(shell_pid)
+    if not foreground or foreground == shell_pid:
+        return None, "pane is at the shell prompt"
+    name = _comm(str(foreground))
+    if name not in AGENT_PROGRAMS:
+        return None, "foreground program is not a program we resume"
+    if _under_herdr(foreground):
+        return None, "pane belongs to herdr, which resumes its own agents"
+    found, why = claude_conversation(foreground)
+    if found is None:
+        return None, why
+    return {"kind": name, **found, "shell": _comm(str(shell_pid))}, "ok"
+
+
+def with_agent(argv: list[str], agent: dict) -> list[str] | None:
+    """`argv` (`... tmux new -A -s NAME`) changed to resume `agent` in NAME.
+
+    With -A tmux attaches to a session that still exists and ignores the
+    command, so this only matters when it does not (after a reboot). The
+    command is built here from the id and the folder: no flag of the old
+    process is copied, so a --dangerously-skip-permissions does not come back.
+    None for any other launch, which is left as it is.
+    """
+    if (len(argv) < 5 or argv[-5:-1] != ["tmux", "new", "-A", "-s"]
+            or not argv[-1] or agent.get("kind") not in AGENT_PROGRAMS):
+        return None
+    session, cwd = agent.get("session"), agent.get("cwd")
+    if (not isinstance(session, str) or not _UUID.match(session)
+            or not isinstance(cwd, str) or not os.path.isabs(cwd) or "\0" in cwd):
+        return None
+    shell = agent.get("shell")
+    resume = in_shell({"shell_name": shell if shell in WRAP_SHELLS else "bash",
+                       "argv": [agent["kind"], "--resume", session]})
+    return argv + ["-c", cwd, shlex.join(resume)]
 
 
 # `env` flags that take a separate value, so skip_env_wrapper() does not
