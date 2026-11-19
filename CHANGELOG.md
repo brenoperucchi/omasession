@@ -4,6 +4,13 @@ User-visible changes to OmaSession are recorded here. Marketplace verification
 is a separate process tied to the exact repository commit in its verification
 request.
 
+## 0.6.3 — 2026-11-26
+
+- Chrome windows come back with their tabs more often after a reboot from the menu. Omarchy closes the windows one by one at shutdown, and Chrome can leave a record for a tab that has no window between those closes. The repair that undoes the closes took that record for activity after the shutdown and stopped early, so only the last windows were reopened. It now ignores the record. On a saved session where the repair used to bring back two of five windows, it now brings back all five.
+- A terminal that runs tmux comes back with the Claude Code conversation it held. The save records which conversation the pane had open, and the restore reopens it with `claude --resume` in the same pane. The command carries only the conversation id and the folder, so a flag such as `--dangerously-skip-permissions` is never copied from the old process. The restore log says which conversation was resumed.
+- That only covers a tmux session with a single pane running Claude Code. A session with several panes, a pane under Herdr, and terminals running anything else (ssh, python, a plain shell) reopen at their folder, as before. Codex, kitty and a foot without tmux are not covered yet.
+- The button that opens the GitHub issue draft in **Report a problem** now reads **Report on GitHub** instead of **Open on GitHub**.
+
 ## 0.6.2 — 2026-11-03
 
 - **Report a problem** no longer opens the GitHub link right away. The panel
