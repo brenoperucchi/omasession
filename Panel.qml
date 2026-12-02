@@ -47,7 +47,7 @@ Panel {
 
   readonly property string cliPath:
     Quickshell.env("HOME") + "/.config/omarchy/plugins/brenoperucchi.omasession/bin/omasession"
-  readonly property string pluginVersion: "0.6.3"
+  readonly property string pluginVersion: "0.6.4"
 
   readonly property var mockHealthy: ({
     "windows": 4, "workspaces": 4, "agoSec": 42, "refused": false, "detail": "",
