@@ -9,6 +9,8 @@ conversation each pane held and the restore has to reopen it with
 from __future__ import annotations
 
 import json
+import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -145,6 +147,60 @@ class TmuxAgent(unittest.TestCase):
             agent, why = R.tmux_agent("6")
         self.assertIsNone(agent)
         self.assertIn("tmux", why)
+
+
+class ClaudeFileRead(unittest.TestCase):
+    """The session file is read the way an untrusted path should be: only a
+    regular file, never past the cap, and never blocking the save."""
+
+    def lookup(self):
+        def stuck(*_):
+            raise AssertionError("the lookup blocked on the session file")
+        old = signal.signal(signal.SIGALRM, stuck)
+        signal.alarm(5)
+        try:
+            return R.claude_conversation(CLAUDE_PID)
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, old)
+
+    def test_a_fifo_in_place_of_the_file_does_not_block(self) -> None:
+        host = Host(self, sessions_json=False)
+        os.mkfifo(host.dir / "sessions" / f"{CLAUDE_PID}.json")
+        found, why = self.lookup()
+        self.assertIsNone(found)
+        self.assertIn("regular file", why)
+
+    def test_a_symlink_in_place_of_the_file_is_refused(self) -> None:
+        host = Host(self, sessions_json=False)
+        target = host.dir / "elsewhere.json"
+        target.write_text("{}")
+        (host.dir / "sessions" / f"{CLAUDE_PID}.json").symlink_to(target)
+        found, why = self.lookup()
+        self.assertIsNone(found)
+
+    def test_a_file_over_the_cap_is_not_read(self) -> None:
+        host = Host(self, sessions_json=False)
+        (host.dir / "sessions" / f"{CLAUDE_PID}.json").write_text(
+            "x" * (R.MAX_AGENT_JSON + 1))
+        found, why = self.lookup()
+        self.assertIsNone(found)
+        self.assertIn("larger", why)
+
+    def test_the_read_itself_is_bounded(self) -> None:
+        """A file that grows after the size check must not be read whole."""
+        host = Host(self)
+        path = host.dir / "sessions" / f"{CLAUDE_PID}.json"
+        reads = []
+        real = os.read
+
+        def spy(fd, n):
+            reads.append(n)
+            return real(fd, n)
+        with patch.object(R.os, "read", spy):
+            found, _ = self.lookup()
+        self.assertEqual(found["session"], SESSION_ID)
+        self.assertTrue(reads and max(reads) <= R.MAX_AGENT_JSON + 1, reads)
 
 
 class WithAgent(unittest.TestCase):

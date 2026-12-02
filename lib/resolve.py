@@ -34,6 +34,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 from pathlib import Path
 
@@ -444,6 +445,29 @@ def _claude_dir() -> Path:
     return Path(override) if override else Path.home() / ".claude"
 
 
+def _read_small_file(path: Path, cap: int) -> tuple[bytes | None, str]:
+    """`path`'s bytes, or (None, why) when it is not a plain file within `cap`.
+
+    The file is another program's and can be swapped between a check and a
+    read, so the checks run on the opened descriptor. O_NONBLOCK keeps a FIFO
+    from stalling the open, O_NOFOLLOW refuses a symlink, and the read stops
+    one byte past the cap.
+    """
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None, "claude session file is not a regular file"
+        if info.st_size > cap:
+            return None, "claude session file is larger than expected"
+        raw = os.read(fd, cap + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > cap:
+        return None, "claude session file is larger than expected"
+    return raw, "ok"
+
+
 def claude_conversation(pid: int) -> tuple[dict | None, str]:
     """The Claude Code conversation process `pid` holds, or (None, why).
 
@@ -456,11 +480,13 @@ def claude_conversation(pid: int) -> tuple[dict | None, str]:
     base = _claude_dir()
     path = base / "sessions" / f"{pid}.json"
     try:
-        if path.stat().st_size > MAX_AGENT_JSON:
-            return None, "claude session file is larger than expected"
-        data = json.loads(path.read_text())
+        raw, why = _read_small_file(path, MAX_AGENT_JSON)
     except OSError:
         return None, f"no claude session file for pid {pid}"
+    if raw is None:
+        return None, why
+    try:
+        data = json.loads(raw)
     except ValueError:
         return None, "claude session file is not valid JSON"
     if not isinstance(data, dict) or data.get("pid") != pid:
