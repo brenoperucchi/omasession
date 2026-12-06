@@ -44,7 +44,23 @@ from safe_fs import read_capped_path  # noqa: E402
 from tiled_layout import restore_tiled  # noqa: E402
 
 SESSION = Path.home() / ".local/share/omasession/sessions/last.toml"
-WINDOW_TIMEOUT = 15.0
+
+def _window_timeout() -> float:
+    """windowTimeoutSec, passed down as OMASESSION_WINDOW_TIMEOUT (bin/omasession).
+
+    A slow app -- Remmina waiting on a keyring, an IDE loading a workspace --
+    can miss the 15s default while it is simply starting. Values outside
+    5..120 or anything unparseable fall back to the default rather than
+    breaking the restore over a typo in config.json.
+    """
+    raw = os.environ.get("OMASESSION_WINDOW_TIMEOUT", "")
+    try:
+        value = float(raw)
+    except ValueError:
+        return 15.0
+    return value if 5.0 <= value <= 120.0 else 15.0
+
+WINDOW_TIMEOUT = _window_timeout()
 BROWSER_TIMEOUT = 40.0
 BROWSER_QUIET = 10.0    # allow slower profiles to finish native session restore
 BROWSER_START = 4.0     # longest wait for a cold browser before handing it more profiles
