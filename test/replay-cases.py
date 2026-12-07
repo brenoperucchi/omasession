@@ -144,5 +144,26 @@ class RepairBrowserSession(unittest.TestCase):
         self.assertIn("left as is: ValueError: boom", out.getvalue())
 
 
+class HeliumCases(unittest.TestCase):
+    """Helium is Chromium underneath, with its own class, suffix and version."""
+
+    def test_helium_is_restored_as_a_browser(self) -> None:
+        self.assertIn("helium", replay.BROWSERS)
+        self.assertEqual(replay.profile_root("helium"),
+                         Path("~/.config/net.imput.helium").expanduser())
+
+    def test_helium_suffix_is_stripped(self) -> None:
+        self.assertEqual(replay.strip_suffix("Gatus - Helium"), "Gatus")
+        self.assertTrue(replay.is_blank_tab("New Tab - Helium"))
+
+    def test_version_reads_the_chromium_milestone(self) -> None:
+        for out, major in (("Helium 0.22.7.1 (Chromium 158.0.8127.107)\n", 158),
+                           ("Chromium 158.0.8127.107 Arch Linux\n", 158),
+                           ("Google Chrome 147.0.7727.55\n", 147)):
+            result = type("Done", (), {"stdout": out})()
+            with patch.object(replay.subprocess, "run", return_value=result):
+                self.assertEqual(replay.browser_major_version("x"), major, out)
+
+
 if __name__ == "__main__":
     unittest.main()

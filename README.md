@@ -69,9 +69,9 @@ windows, each program goes to the window whose title names it.
 
 ### Browsers
 
-Chromium, Google Chrome, Brave and Vivaldi reopen their own windows and tabs
-through their crash recovery. The session file survives the reboot intact.
-What stops the browser from restoring it is one line in its profile,
+Chromium, Google Chrome, Brave, Vivaldi and Helium reopen their own windows
+and tabs through their crash recovery. The session file survives the reboot
+intact. What stops the browser from restoring it is one line in its profile,
 `exit_type = "Crashed"`, written when the session teardown kills it.
 OmaSession sets it back to `"Normal"` before launching the browser, so no
 pre-shutdown hook is needed: 3 of 3 tabs came back with it, 0 of 3 without,
@@ -315,7 +315,7 @@ use whichever path it reports. Saved sessions under
 | `lib/session-save.sh`, save and guard | **works**, covered by `test/guard-cases.sh` |
 | `lib/resolve.py`, the application resolver | **works**, 19/19 on a real desktop |
 | Terminal programs | **works** in Ghostty, foot and kitty, across a reboot |
-| Browser profiles and web apps | **works** on Chromium and Chrome in the lab; Brave and Vivaldi not tested there |
+| Browser profiles and web apps | **works** on Chromium and Chrome in the lab; Brave, Vivaldi and Helium not tested there |
 | History and named sessions | **works**, on the snapshot timer |
 | `Panel.qml`, the bar widget | **works**, reads `status --json`, `list` and `layout` live |
 | `bin/omasession`, the CLI | **works**, exercised end to end in the lab |

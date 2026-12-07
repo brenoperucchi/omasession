@@ -4,6 +4,10 @@ User-visible changes to OmaSession are recorded here. Marketplace verification
 is a separate process tied to the exact repository commit in its verification
 request.
 
+## Unreleased
+
+- Helium comes back like the other Chromium browsers. It now reopens its own windows and tabs after a reboot, instead of also being started once per saved window. Before, every reboot added blank Helium windows on top of the restored ones, so their number nearly doubled each time.
+
 ## 0.6.3 — 2026-11-26
 
 - Chrome windows come back with their tabs more often after a reboot from the menu. Omarchy closes the windows one by one at shutdown, and Chrome can leave a record for a tab that has no window between those closes. The repair that undoes the closes took that record for activity after the shutdown and stopped early, so only the last windows were reopened. It now ignores the record. On a saved session where the repair used to bring back two of five windows, it now brings back all five.

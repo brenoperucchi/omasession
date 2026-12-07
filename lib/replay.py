@@ -115,13 +115,23 @@ BROWSERS = {
         "comm": "vivaldi-bin",
         "policy_dir": "/etc/vivaldi/policies/managed",
     },
+    "helium": {
+        # Helium (imput.net) is Chromium underneath: same Preferences, Local
+        # State and SNSS session files, under its own reverse-DNS folder.
+        "profile": "~/.config/net.imput.helium/Default/Preferences",
+        "binary": "helium-browser",
+        # /opt/helium-browser-bin/helium, started by the helium-browser wrapper.
+        "comm": "helium",
+        # Helium reads Chromium's policy path.
+        "policy_dir": "/etc/chromium/policies/managed",
+    },
 }
 
 
 # Session files whose window-by-window shutdown damage has been measured and
-# undone in the lab (docs/plans/008). Same SNSS format in the others, but
-# unmeasured.
-SESSION_REPAIR_BROWSERS = frozenset({"google-chrome", "chromium"})
+# undone (docs/plans/008; Helium's measurement is one real reboot, not the
+# lab). Same SNSS format in the others, but unmeasured.
+SESSION_REPAIR_BROWSERS = frozenset({"google-chrome", "chromium", "helium"})
 
 
 def profile_root(app: str) -> Path:
@@ -524,7 +534,8 @@ def wait_for_browser(app: str, known: set[str], want: int) -> list[dict]:
 
 def strip_suffix(title: str) -> str:
     """Drop the vendor suffix browsers append: 'Foo - Google Chrome' → 'Foo'."""
-    for suffix in (" - Google Chrome", " - Chromium", " - Brave", " - Vivaldi"):
+    for suffix in (" - Google Chrome", " - Chromium", " - Brave", " - Vivaldi",
+                   " - Helium"):
         if title.endswith(suffix):
             return title[: -len(suffix)]
     return title
@@ -667,7 +678,11 @@ def browser_major_version(binary: str) -> int | None:
                              text=True, timeout=15).stdout
     except (OSError, subprocess.TimeoutExpired):
         return None
-    match = re.search(r"(\d+)\.\d+", out)
+    # A browser with its own version scheme names the Chromium it is built on,
+    # and that milestone is the one What's New counts: "Helium 0.22.7.1
+    # (Chromium 158.0.8127.107)" is 158, not 0.
+    match = (re.search(r"Chromium (\d+)\.\d+", out)
+             or re.search(r"(\d+)\.\d+", out))
     return int(match.group(1)) if match else None
 
 
