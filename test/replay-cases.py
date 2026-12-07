@@ -164,6 +164,73 @@ class HeliumCases(unittest.TestCase):
             with patch.object(replay.subprocess, "run", return_value=result):
                 self.assertEqual(replay.browser_major_version("x"), major, out)
 
+    def test_custom_data_directory_never_arms_the_default_profile(self) -> None:
+        cases = (
+            ("helium-browser --user-data-dir=/custom", {}, False),
+            ("helium-browser --user-data-dir /custom", {}, False),
+            ("helium-browser -user-data-dir=/custom", {}, False),
+            ("env CHROME_USER_DATA_DIR=/custom helium-browser", {}, False),
+            ("helium-browser", {"CHROME_USER_DATA_DIR": "/custom"}, False),
+            ("helium-browser", {"XDG_CONFIG_HOME": "/custom"}, False),
+            ("helium-browser", {"HELIUM_USER_FLAGS": "--user-data-dir=/custom"}, False),
+            ("helium-browser", {}, True),
+            ("/custom/helium-wrapper", {}, False),
+        )
+        for command, env, user_flags in cases:
+            with self.subTest(command=command, env=env, user_flags=user_flags):
+                self.check_launch(command, env, user_flags=user_flags, profile_available=True,
+                                  should_arm=False)
+
+    def test_missing_profile_gets_one_native_launch(self) -> None:
+        self.check_launch("helium-browser", {}, user_flags=False, profile_available=False,
+                          should_arm=True)
+
+    def test_standard_profile_keeps_session_repair(self) -> None:
+        self.check_launch("helium-browser", {}, user_flags=False, profile_available=True,
+                          should_arm=True)
+
+    def check_launch(self, command, env, *, user_flags, profile_available, should_arm):
+        specs = [{"launch_cmd": command, "workspace": str(i), "title": f"Tab {i}"}
+                 for i in (1, 2)]
+        titles = [dict(spec, **{"class": "helium"}) for spec in specs]
+        # Return only one window. In the native-only case, no extra launch
+        # should try to fill the missing slot with a new blank window.
+        windows = [{"address": "0x1", "title": "Tab 1 - Helium"}]
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            if user_flags:
+                flags = home / ".config" / "helium-browser-flags.conf"
+                flags.parent.mkdir()
+                flags.write_text("--user-data-dir=/custom\n")
+            with (
+                patch.dict(os.environ, env, clear=True),
+                patch("pathlib.Path.home", return_value=home),
+                patch("shutil.which", side_effect=lambda name: {
+                    "helium-browser": "/opt/helium/helium-wrapper",
+                    "env": "/usr/bin/env",
+                }.get(name)),
+                patch.object(replay, "HELIUM_SYSTEM_FLAGS", home / "system-flags.conf"),
+                patch.object(replay, "mapped", return_value=[]),
+                patch.object(replay, "last_active_profiles", return_value=["Default"]),
+                patch.object(replay.restore_log, "profile_lines", return_value=[]),
+                patch.object(replay, "arm_browser_profile", return_value=profile_available) as arm,
+                patch.object(replay, "repair_browser_session") as repair,
+                patch.object(replay, "find_new", return_value=None),
+                patch.object(replay, "wait_for_browser", return_value=windows),
+                patch.object(replay, "dispatch") as dispatch,
+                patch.object(replay, "place_browser"),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                placed = replay.restore_browser("helium", specs, titles, set())
+        self.assertEqual(placed, 1)
+        self.assertEqual(arm.called, should_arm)
+        self.assertEqual(repair.called, should_arm and profile_available)
+        if should_arm and profile_available:
+            self.assertEqual(dispatch.call_count, 2)
+        else:
+            dispatch.assert_called_once()
+        self.assertIn("--restore-last-session", dispatch.call_args_list[0].args[1])
+
 
 if __name__ == "__main__":
     unittest.main()
