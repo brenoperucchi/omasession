@@ -44,7 +44,19 @@ from safe_fs import read_capped_path  # noqa: E402
 from tiled_layout import restore_tiled  # noqa: E402
 
 SESSION = Path.home() / ".local/share/omasession/sessions/last.toml"
-WINDOW_TIMEOUT = 15.0
+
+
+def _window_timeout() -> float:
+    """Read windowTimeoutSec and use 15 seconds when it is missing or invalid."""
+    raw = os.environ.get("OMASESSION_WINDOW_TIMEOUT", "")
+    try:
+        value = float(raw)
+    except ValueError:
+        return 15.0
+    return value if 5.0 <= value <= 120.0 else 15.0
+
+
+WINDOW_TIMEOUT = _window_timeout()
 BROWSER_TIMEOUT = 40.0
 BROWSER_QUIET = 10.0    # allow slower profiles to finish native session restore
 BROWSER_START = 4.0     # longest wait for a cold browser before handing it more profiles
@@ -1156,7 +1168,7 @@ def main() -> int:
     state_dir = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "omasession"
     for line in restore_log.context_lines(restore_log.trigger_from_env(), used, windows,
                                           state_dir, _log.name if _log else None,
-                                          asked=path):
+                                          asked=path, window_timeout=WINDOW_TIMEOUT):
         print(line)
     if _log:
         _log.keep_session(used, sidecar if titles else None)

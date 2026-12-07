@@ -266,7 +266,8 @@ def _iso(ts: float) -> str:
 
 
 def context_lines(trigger: str, session: Path, windows: list[dict], state_dir: Path,
-                  log_name: str | None = None, asked: Path | None = None) -> list[str]:
+                  log_name: str | None = None, asked: Path | None = None, *,
+                  window_timeout: float | None = None) -> list[str]:
     """The header that lets a log be read without the machine it came from.
 
     Window classes, workspaces and counts only: no titles, no URLs.
@@ -296,10 +297,12 @@ def context_lines(trigger: str, session: Path, windows: list[dict], state_dir: P
                      f"{last.get('message', '')}".rstrip())
     except (OSError, ValueError, AttributeError):
         lines.append("last save: unknown")
-    env = sorted((k, v) for k, v in os.environ.items() if k.startswith("OMASESSION_"))
-    if env:
+    settings = {k: v for k, v in os.environ.items() if k.startswith("OMASESSION_")}
+    if window_timeout is not None:
+        settings["OMASESSION_WINDOW_TIMEOUT"] = str(window_timeout).removesuffix(".0")
+    if settings:
         lines.append("settings: " + " ".join(f"{k[len('OMASESSION_'):].lower()}={v}"
-                                             for k, v in env))
+                                             for k, v in sorted(settings.items())))
     return lines
 
 

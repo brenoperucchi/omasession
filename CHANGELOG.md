@@ -4,6 +4,12 @@ User-visible changes to OmaSession are recorded here. Marketplace verification
 is a separate process tied to the exact repository commit in its verification
 request.
 
+## Unreleased
+
+- `windowTimeoutSec` sets how long OmaSession waits for a launched window
+  to appear. It defaults to 15 seconds and accepts values from 5 to 120.
+  To give slow apps more time, run `$OMASESSION config set windowTimeoutSec 30`.
+
 ## 0.6.3 — 2026-11-26
 
 - Chrome windows come back with their tabs more often after a reboot from the menu. Omarchy closes the windows one by one at shutdown, and Chrome can leave a record for a tab that has no window between those closes. The repair that undoes the closes took that record for activity after the shutdown and stopped early, so only the last windows were reopened. It now ignores the record. On a saved session where the repair used to bring back two of five windows, it now brings back all five.
