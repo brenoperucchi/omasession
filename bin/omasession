@@ -386,9 +386,6 @@ cmd_restore() {
     # restoreOrder: put windows back in their saved slot order (replay.py).
     # auto (the default) does it only when the Lua config reports a slot order.
     restore_order="$(config_get restoreOrder "$DEFAULT_RESTORE_ORDER")"
-    # windowTimeoutSec: how long one app may take to show its window before the
-    # restore counts it missing (replay.py). Slow apps -- Remmina behind a
-    # keyring, IDEs -- need more than the 15s default. omasession-12/-13/-14.
     window_timeout="$(config_get windowTimeoutSec "$DEFAULT_WINDOW_TIMEOUT")"
     local trigger=manual
     (( login )) && trigger=login

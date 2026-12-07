@@ -6,11 +6,9 @@ request.
 
 ## Unreleased
 
-- New setting `windowTimeoutSec` (default 15, 5-120): how long one app may take
-  to show its window before the restore counts it missing. Login restores that
-  reported `no window after 15s` for slow-starting apps (#12, #13, #14 — e.g.
-  Remmina waiting on a keyring) can now raise the wait with
-  `$OMASESSION config set windowTimeoutSec 30` instead of losing the window.
+- `windowTimeoutSec` sets how long OmaSession waits for a launched window
+  to appear. It defaults to 15 seconds and accepts values from 5 to 120.
+  To give slow apps more time, run `$OMASESSION config set windowTimeoutSec 30`.
 
 ## 0.6.3 — 2026-11-26
 
