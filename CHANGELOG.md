@@ -6,7 +6,7 @@ request.
 
 ## Unreleased
 
-- Ghostty windows opened from the launcher come back in their own folders after a reboot. They all run in one Ghostty process, so the save can't tell from the process which shell belongs to which window and reads the folder from the window title instead. It now also understands the titles Ghostty shortens from the left (`…/github/project`) and app titles that end in ` - <folder>`. When two shells could match a title, the window still saves no folder.
+- When several Ghostty windows share one process, OmaSession can recover a window's working directory from a full or shortened path in its title. The path must match exactly one shell.
 
 ## 0.6.3 — 2026-11-26
 

@@ -276,7 +276,6 @@ def _title_names_cwd(title: str, cwd: str) -> bool:
       * `zsh | app`                            -- " | " + basename
       * `~/src/app`, `/srv`                    -- the bare path
       * `…/github/pi-napkin`                   -- a path shortened from the left
-      * `π - wifi-reboot - .omarchy`           -- an app title ending " - " + basename
     """
     home = str(Path.home())
     tilde = ("~" + cwd[len(home):]
@@ -286,7 +285,7 @@ def _title_names_cwd(title: str, cwd: str) -> bool:
         return True
     if any(title.endswith(s) for s in (":" + cwd, ":" + tilde)):
         return True
-    if name and any(title.endswith(s) for s in (" | " + name, " - " + name)):
+    if name and title.endswith(" | " + name):
         return True
     # A left-truncated path: everything after the ellipsis must be a whole
     # trailing run of path components, not a fragment of the last one.

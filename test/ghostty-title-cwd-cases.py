@@ -4,8 +4,8 @@
 Every Ghostty window opened from the launcher can share one GTK process, so
 child_cwd() sees several shells under one pid. The 2026-12-09 reboot on an
 Asahi laptop lost all four terminal folders this way: the titles were
-`…/personal/github/pc-tenant` and `π - wifi-reboot - .omarchy`, forms the
-title fallback did not know.
+`…/personal/github/pc-tenant` and other shortened paths the title fallback
+did not know.
 """
 
 from __future__ import annotations
@@ -43,15 +43,19 @@ class GhosttyTitleCwdCases(unittest.TestCase):
         with a, b, c:
             return resolve.child_cwd(10, title, allow_title=True)
 
-    def test_the_four_windows_from_the_reboot_each_find_their_folder(self) -> None:
+    def test_shortened_paths_from_the_reboot_each_find_their_folder(self) -> None:
         for title, want in (
             ("…/personal/github/pc-tenant", SHELLS["11"]),
             ("…/open-source/github/pi-subagents-tintinweb", SHELLS["12"]),
             ("…/open-source/github/pi-napkin", SHELLS["13"]),
-            ("π - wifi-reboot - .omarchy", SHELLS["14"]),
         ):
             with self.subTest(title=title):
                 self.assertEqual(self.cwd(title), (want, "live shell directory matched by Ghostty title"))
+
+    def test_an_app_title_ending_in_another_shells_folder_refuses(self) -> None:
+        cwd, why = self.cwd("π - wifi-reboot - .omarchy")
+        self.assertIsNone(cwd)
+        self.assertIn("cannot tell which one", why)
 
     def test_a_truncated_tail_shared_by_two_shells_still_refuses(self) -> None:
         shells = {"11": f"{HOME}/open-source/github/pi-napkin",
