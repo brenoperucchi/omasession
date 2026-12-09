@@ -181,6 +181,26 @@ class HeliumCases(unittest.TestCase):
                 self.check_launch(command, env, user_flags=user_flags, profile_available=True,
                                   should_arm=False)
 
+    def test_flags_without_a_data_directory_keep_session_repair(self) -> None:
+        extensions = "--load-extension=/usr/share/omarchy/default/chromium/extensions/copy-url\n"
+        cases = (
+            # Omarchy's flags file only loads extensions.
+            ({"flags_text": extensions}, {}, True),
+            ({"flags_text": "# --user-data-dir=/custom\n\n" + extensions}, {}, True),
+            ({"flags_text": extensions + "--user-data-dir /custom\n"}, {}, False),
+            ({"flags_text": "--ozone-platform=wayland --user-data-dir=/custom\n"}, {}, False),
+            ({"flags_text": "--unbalanced 'quote\n"}, {}, False),
+            ({"system_flags_text": extensions}, {}, True),
+            ({"system_flags_text": "--user-data-dir=/custom\n"}, {}, False),
+            ({}, {"HELIUM_USER_FLAGS": "--ozone-platform=wayland"}, True),
+            # helium-browser-bin's own launcher.
+            ({"launcher": "/opt/helium-browser-bin/helium-wrapper"}, {}, True),
+        )
+        for files, env, should_repair in cases:
+            with self.subTest(files=files, env=env):
+                self.check_launch("helium-browser", env, user_flags=False, profile_available=True,
+                                  should_arm=should_repair, **files)
+
     def test_missing_profile_gets_one_native_launch(self) -> None:
         self.check_launch("helium-browser", {}, user_flags=False, profile_available=False,
                           should_arm=True)
@@ -189,7 +209,9 @@ class HeliumCases(unittest.TestCase):
         self.check_launch("helium-browser", {}, user_flags=False, profile_available=True,
                           should_arm=True)
 
-    def check_launch(self, command, env, *, user_flags, profile_available, should_arm):
+    def check_launch(self, command, env, *, user_flags, profile_available, should_arm,
+                     flags_text=None, system_flags_text=None,
+                     launcher="/opt/helium/helium-wrapper"):
         specs = [{"launch_cmd": command, "workspace": str(i), "title": f"Tab {i}"}
                  for i in (1, 2)]
         titles = [dict(spec, **{"class": "helium"}) for spec in specs]
@@ -199,14 +221,18 @@ class HeliumCases(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             home = Path(folder)
             if user_flags:
+                flags_text = "--user-data-dir=/custom\n"
+            if flags_text is not None:
                 flags = home / ".config" / "helium-browser-flags.conf"
                 flags.parent.mkdir()
-                flags.write_text("--user-data-dir=/custom\n")
+                flags.write_text(flags_text)
+            if system_flags_text is not None:
+                (home / "system-flags.conf").write_text(system_flags_text)
             with (
                 patch.dict(os.environ, env, clear=True),
                 patch("pathlib.Path.home", return_value=home),
                 patch("shutil.which", side_effect=lambda name: {
-                    "helium-browser": "/opt/helium/helium-wrapper",
+                    "helium-browser": launcher,
                     "env": "/usr/bin/env",
                 }.get(name)),
                 patch.object(replay, "HELIUM_SYSTEM_FLAGS", home / "system-flags.conf"),

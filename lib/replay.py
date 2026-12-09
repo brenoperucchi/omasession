@@ -138,6 +138,8 @@ HELIUM_ARCH_LAUNCHERS = {
     Path("/opt/helium/helium"),
     Path("/opt/helium/helium-wrapper"),
     Path("/opt/helium-browser-bin/helium"),
+    # helium-browser-bin's /usr/bin/helium-browser links here.
+    Path("/opt/helium-browser-bin/helium-wrapper"),
 }
 HELIUM_SYSTEM_FLAGS = Path("/etc/helium-browser-flags.conf")
 
@@ -147,26 +149,54 @@ def profile_root(app: str) -> Path:
     return Path(BROWSERS[app]["profile"]).expanduser().parent.parent
 
 
+def sets_user_data_dir(args) -> bool:
+    """True when a Chromium argument list picks its own data directory."""
+    return any(arg.partition("=")[0] in ("--user-data-dir", "-user-data-dir")
+               for arg in args)
+
+
+def helium_flags_file_sets_data_dir(path: Path) -> bool:
+    """True when the Arch wrapper would add --user-data-dir from this flags file.
+
+    The wrapper skips blank and # lines and shell-splits the rest. Other flags
+    (Omarchy's --load-extension, for one) leave the profile alone. A file that
+    can't be read or parsed counts as an override, to stay on the safe side.
+    """
+    if not path.exists():
+        return False
+    try:
+        lines = path.read_text().splitlines()
+    except OSError:
+        return True
+    for line in lines:
+        try:
+            if sets_user_data_dir(shlex.split(line, comments=True)):
+                return True
+        except ValueError:
+            return True
+    return False
+
+
 def helium_uses_default_profile(command: str) -> bool:
     """Allow profile writes for a known launcher with no profile overrides."""
     argv = shlex.split(command)
     launcher = shutil.which(argv[0]) if argv else None
     if not launcher or Path(launcher).resolve() not in HELIUM_ARCH_LAUNCHERS:
         return False
-    if any(arg.partition("=")[0] in ("--user-data-dir", "-user-data-dir")
-           for arg in argv[1:]):
+    if sets_user_data_dir(argv[1:]):
         return False
-    if any(os.environ.get(key) for key in (
-        "CHROME_CONFIG_HOME", "CHROME_USER_DATA_DIR", "HELIUM_USER_FLAGS"
-    )):
+    if any(os.environ.get(key) for key in ("CHROME_CONFIG_HOME", "CHROME_USER_DATA_DIR")):
+        return False
+    # The wrapper splits HELIUM_USER_FLAGS on whitespace.
+    if sets_user_data_dir(os.environ.get("HELIUM_USER_FLAGS", "").split()):
         return False
     default_config = Path.home() / ".config"
     config = Path(os.environ.get("XDG_CONFIG_HOME") or default_config)
     # Arch prepends these files to the command line. Leave profile selection to
-    # the launcher when it can add flags that are absent from the snapshot.
+    # the launcher when they pick a data directory the snapshot doesn't know.
     return (config == default_config
-            and not (config / "helium-browser-flags.conf").exists()
-            and not HELIUM_SYSTEM_FLAGS.exists())
+            and not helium_flags_file_sets_data_dir(config / "helium-browser-flags.conf")
+            and not helium_flags_file_sets_data_dir(HELIUM_SYSTEM_FLAGS))
 
 
 def last_active_profiles(app: str) -> list[str]:
