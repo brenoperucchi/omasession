@@ -44,7 +44,7 @@ class AppWindowCases(unittest.TestCase):
 
     def test_the_window_process_names_the_browser(self) -> None:
         for comm, binary in (("chrome", "google-chrome-stable"), ("chromium", "chromium"),
-                             ("brave", "brave")):
+                             ("brave", "brave"), ("helium", "helium-browser")):
             with patch.object(resolve.Path, "read_text", return_value=f"{comm}\n"):
                 argv = resolve.app_window_argv("chrome-x.com__-Default", {}, pid=1234)
             self.assertEqual(argv[0], binary, comm)

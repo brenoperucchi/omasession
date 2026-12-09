@@ -25,6 +25,7 @@ import difflib
 import contextlib
 import json
 import shlex
+import shutil
 import signal
 import re
 import os
@@ -115,18 +116,87 @@ BROWSERS = {
         "comm": "vivaldi-bin",
         "policy_dir": "/etc/vivaldi/policies/managed",
     },
+    "helium": {
+        # Helium (imput.net) is Chromium underneath: same Preferences, Local
+        # State and SNSS session files, under its own reverse-DNS folder.
+        "profile": "~/.config/net.imput.helium/Default/Preferences",
+        "binary": "helium-browser",
+        # /opt/helium-browser-bin/helium, started by the helium-browser wrapper.
+        "comm": "helium",
+        # Helium reads Chromium's policy path.
+        "policy_dir": "/etc/chromium/policies/managed",
+    },
 }
 
 
 # Session files whose window-by-window shutdown damage has been measured and
-# undone in the lab (docs/plans/008). Same SNSS format in the others, but
-# unmeasured.
-SESSION_REPAIR_BROWSERS = frozenset({"google-chrome", "chromium"})
+# undone (docs/plans/008; Helium's measurement is one real reboot, not the
+# lab). Same SNSS format in the others, but unmeasured.
+SESSION_REPAIR_BROWSERS = frozenset({"google-chrome", "chromium", "helium"})
+
+HELIUM_ARCH_LAUNCHERS = {
+    Path("/opt/helium/helium"),
+    Path("/opt/helium/helium-wrapper"),
+    Path("/opt/helium-browser-bin/helium"),
+    # helium-browser-bin's /usr/bin/helium-browser links here.
+    Path("/opt/helium-browser-bin/helium-wrapper"),
+}
+HELIUM_SYSTEM_FLAGS = Path("/etc/helium-browser-flags.conf")
 
 
 def profile_root(app: str) -> Path:
     """The browser's user data directory (the parent of every profile)."""
     return Path(BROWSERS[app]["profile"]).expanduser().parent.parent
+
+
+def sets_user_data_dir(args) -> bool:
+    """True when a Chromium argument list picks its own data directory."""
+    return any(arg.partition("=")[0] in ("--user-data-dir", "-user-data-dir")
+               for arg in args)
+
+
+def helium_flags_file_sets_data_dir(path: Path) -> bool:
+    """True when the Arch wrapper would add --user-data-dir from this flags file.
+
+    The wrapper skips blank and # lines and shell-splits the rest. Other flags
+    (Omarchy's --load-extension, for one) leave the profile alone. A file that
+    can't be read or parsed counts as an override, to stay on the safe side.
+    """
+    if not path.exists():
+        return False
+    try:
+        lines = path.read_text().splitlines()
+    except OSError:
+        return True
+    for line in lines:
+        try:
+            if sets_user_data_dir(shlex.split(line, comments=True)):
+                return True
+        except ValueError:
+            return True
+    return False
+
+
+def helium_uses_default_profile(command: str) -> bool:
+    """Allow profile writes for a known launcher with no profile overrides."""
+    argv = shlex.split(command)
+    launcher = shutil.which(argv[0]) if argv else None
+    if not launcher or Path(launcher).resolve() not in HELIUM_ARCH_LAUNCHERS:
+        return False
+    if sets_user_data_dir(argv[1:]):
+        return False
+    if any(os.environ.get(key) for key in ("CHROME_CONFIG_HOME", "CHROME_USER_DATA_DIR")):
+        return False
+    # The wrapper splits HELIUM_USER_FLAGS on whitespace.
+    if sets_user_data_dir(os.environ.get("HELIUM_USER_FLAGS", "").split()):
+        return False
+    default_config = Path.home() / ".config"
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or default_config)
+    # Arch prepends these files to the command line. Leave profile selection to
+    # the launcher when they pick a data directory the snapshot doesn't know.
+    return (config == default_config
+            and not helium_flags_file_sets_data_dir(config / "helium-browser-flags.conf")
+            and not helium_flags_file_sets_data_dir(HELIUM_SYSTEM_FLAGS))
 
 
 def last_active_profiles(app: str) -> list[str]:
@@ -524,7 +594,8 @@ def wait_for_browser(app: str, known: set[str], want: int) -> list[dict]:
 
 def strip_suffix(title: str) -> str:
     """Drop the vendor suffix browsers append: 'Foo - Google Chrome' → 'Foo'."""
-    for suffix in (" - Google Chrome", " - Chromium", " - Brave", " - Vivaldi"):
+    for suffix in (" - Google Chrome", " - Chromium", " - Brave", " - Vivaldi",
+                   " - Helium"):
         if title.endswith(suffix):
             return title[: -len(suffix)]
     return title
@@ -667,7 +738,11 @@ def browser_major_version(binary: str) -> int | None:
                              text=True, timeout=15).stdout
     except (OSError, subprocess.TimeoutExpired):
         return None
-    match = re.search(r"(\d+)\.\d+", out)
+    # A browser with its own version scheme names the Chromium it is built on,
+    # and that milestone is the one What's New counts: "Helium 0.22.7.1
+    # (Chromium 158.0.8127.107)" is 158, not 0.
+    match = (re.search(r"Chromium (\d+)\.\d+", out)
+             or re.search(r"(\d+)\.\d+", out))
     return int(match.group(1)) if match else None
 
 
@@ -865,34 +940,42 @@ def restore_browser(app: str, specs: list[dict], titles: list[dict],
                     claimed: set[str]) -> int:
     """Request native browser restore, then place the windows it provides."""
     want = len(specs)
-    raw_cmd = specs[0].get("launch_cmd") or app
+    default_command = BROWSERS["helium"]["binary"] if app == "helium" else app
+    raw_cmd = specs[0].get("launch_cmd") or default_command
     existing = [c for c in mapped()
                 if c.get("class") == app and c["address"] not in claimed]
     if existing:
         print(f"[browser] {app}: already running; preserving its current windows")
         found = wait_for_existing_browser(app)
-        live_browser = True
+        preserve_browser_windows = True
     else:
-        # Every profile that had a window, not just Default: a plain launch
-        # restores only the last-used profile, and the rest come back empty or
-        # not at all. The save records the list; Local State is the fallback.
-        saved = specs[0].get("browser_profiles")
-        profiles = ([p for p in saved.split(",") if p] if isinstance(saved, str)
-                    else last_active_profiles(app)) or ["Default"]
-        print(f"[browser] {app}: {want} window(s) in {len(profiles)} profile(s) "
-              f"-- requesting their saved sessions")
-        root = profile_root(app)
-        for profile in profiles:
-            for line in restore_log.profile_lines(root / profile / "Preferences",
-                                                  root / profile / "Sessions",
-                                                  session_window_count):
-                print(f"  {profile}: {line}")
-        armed = [p for p in profiles if arm_browser_profile(app, p)]
-        if not armed:
+        armed = []
+        if app != "helium" or helium_uses_default_profile(raw_cmd):
+            # A plain launch restores only the last-used profile. The save
+            # records every active profile; Local State is the fallback.
+            saved = specs[0].get("browser_profiles")
+            profiles = ([p for p in saved.split(",") if p] if isinstance(saved, str)
+                        else last_active_profiles(app)) or ["Default"]
+            print(f"[browser] {app}: {want} window(s) in {len(profiles)} profile(s) "
+                  f"-- requesting their saved sessions")
+            root = profile_root(app)
+            for profile in profiles:
+                for line in restore_log.profile_lines(root / profile / "Preferences",
+                                                      root / profile / "Sessions",
+                                                      session_window_count):
+                    print(f"  {profile}: {line}")
+            armed = [p for p in profiles if arm_browser_profile(app, p)]
+        if not armed and app != "helium":
             print(f"  ! no profile for {app}, falling back to per-window launch")
             return sum(restore(s, claimed, i, want) for i, s in enumerate(specs, 1))
-        repair_browser_session(app, want, armed)
+        if armed:
+            repair_browser_session(app, want, armed)
         known = {c["address"] for c in mapped()} | claimed
+        preserve_browser_windows = not armed
+        if preserve_browser_windows:
+            print(f"[browser] {app}: profile unavailable for repair, requesting one native restore")
+            cmd = browser_command(raw_cmd)
+            dispatch("exec_cmd", f"uwsm app -- {cmd}")
         for i, profile in enumerate(armed):
             # The first launch starts the browser; the rest are handed to it,
             # which only works once it listens. Its first window says it does,
@@ -906,7 +989,6 @@ def restore_browser(app: str, specs: list[dict], titles: list[dict],
         # as it settles. A fixed wait burns the whole timeout whenever the
         # browser hands back fewer windows than we saved.
         found = wait_for_browser(app, known, want)
-        live_browser = False
     if not found:
         print(f"  ! {app} reopened nothing")
 
@@ -942,7 +1024,7 @@ def restore_browser(app: str, specs: list[dict], titles: list[dict],
     # background tabs, and closing it could destroy recovered browser state.
     for win in leftovers:
         if is_blank_tab(win.get("title", "")):
-            if live_browser:
+            if preserve_browser_windows:
                 print(f"  ! leaving unmatched blank browser window "
                       f"{strip_suffix(win.get('title', ''))[:40]}")
             elif wanted:
@@ -955,7 +1037,7 @@ def restore_browser(app: str, specs: list[dict], titles: list[dict],
                 print(f"  ! extra blank browser window: "
                       f"{strip_suffix(win.get('title', ''))[:40]}")
             continue
-        if live_browser:
+        if preserve_browser_windows:
             print(f"  ! leaving unmatched live browser window "
                   f"{strip_suffix(win.get('title', ''))[:40]}")
             continue
@@ -974,7 +1056,7 @@ def restore_browser(app: str, specs: list[dict], titles: list[dict],
     # did not -- but an empty window on the right workspace preserves the shape
     # of the session, which is what the user navigates by. Leaving a hole would
     # silently shrink the desktop every time a browser exits uncleanly.
-    for target in list(wanted) if not live_browser else []:
+    for target in list(wanted) if not preserve_browser_windows else []:
         known_now = {c["address"] for c in mapped()} | claimed
         replacement = browser_command(raw_cmd, restore_session=False, new_window=True)
         dispatch("exec_cmd", f"uwsm app -- {replacement}")

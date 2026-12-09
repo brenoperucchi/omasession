@@ -67,7 +67,7 @@ TRAILING_ARGV_TERMINALS = {"foot", "kitty"}
 # is no point launching one per saved window: the second invocation talks to the
 # first and exits. The replay asks the app to restore its own windows instead.
 SINGLE_INSTANCE = {
-    "chromium", "google-chrome", "brave-browser", "vivaldi-stable",
+    "chromium", "google-chrome", "brave-browser", "vivaldi-stable", "helium",
     "microsoft-edge", "firefox", "code", "org.gnome.Nautilus",
 }
 
@@ -646,6 +646,8 @@ APP_BROWSER_COMM = {
     "chrome": "google-chrome-stable",
     "vivaldi-bin": "vivaldi-stable",
     "msedge": "microsoft-edge-stable",
+    # Helium's app windows use the "chrome-" class prefix too.
+    "helium": "helium-browser",
 }
 WEBAPP_URL = re.compile(r"(?:--app=|omarchy-launch-webapp\s+)[\"']?(https?://[^\s\"']+)")
 

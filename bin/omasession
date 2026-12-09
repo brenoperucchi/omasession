@@ -400,7 +400,7 @@ cmd_restore() {
 cmd_restore_browser() {
     local app="${1:-google-chrome}"
     case "$app" in
-        chromium|google-chrome|brave-browser|vivaldi-stable) ;;
+        chromium|google-chrome|brave-browser|vivaldi-stable|helium) ;;
         *) die "unsupported browser class: $app" ;;
     esac
     hypr_env || die "no Hyprland instance -- nothing to restore into"
@@ -1219,7 +1219,7 @@ cmd_install() {
     # navegador saiu junto com o writer que ela existia pra decidir; esta é
     # só o que sobrou de útil dela.
     local chromium_family_present=0 bin
-    for bin in google-chrome-stable chromium brave vivaldi-stable microsoft-edge-stable; do
+    for bin in google-chrome-stable chromium brave vivaldi-stable microsoft-edge-stable helium-browser; do
         command -v "$bin" >/dev/null 2>&1 && { chromium_family_present=1; break; }
     done
     if (( ! listed )); then
