@@ -6,7 +6,7 @@ request.
 
 ## Unreleased
 
-- An app that reopens its own windows when it starts, such as Zed with `"restore_on_startup": "last_session"`, no longer gets an extra empty window. The restore started the app once, moved on at its first window, and started it again for the next saved window before the app had shown the rest, so Zed added an "empty project" window. After starting an app that has more saved windows, the restore now waits until no new window has appeared for 3 seconds and uses the windows the app opened itself, matched to the saved ones by title. An app that reopens nothing costs that wait once.
+- When Zed and other apps reopen their own windows on startup, OmaSession can reuse those windows and match them to the saved layout by title. After the first window appears, it waits up to 15 seconds for the rest and moves on once it sees the expected number of windows or 3 seconds pass without a new one.
 
 ## 0.6.3 — 2026-11-26
 

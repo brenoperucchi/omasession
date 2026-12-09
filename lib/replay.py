@@ -428,17 +428,18 @@ def wait_for_own_restore(app: str, known: set[str], want: int) -> list[dict]:
     once, at its first launch.
     """
     deadline = time.monotonic() + OWN_RESTORE_TIMEOUT
-    found: list[dict] = []
+    found: dict[str, dict] = {}
     last_change = time.monotonic()
     while time.monotonic() < deadline:
-        current = [c for c in mapped()
-                   if c["address"] not in known and c.get("class") == app]
-        if len(current) != len(found):
-            found, last_change = current, time.monotonic()
+        current = {c["address"]: c for c in mapped()
+                   if c["address"] not in known and c.get("class") == app}
+        if current.keys() != found.keys():
+            last_change = time.monotonic()
+        found = current
         if len(found) >= want or time.monotonic() - last_change >= OWN_RESTORE_QUIET:
             break
         time.sleep(POLL)
-    return found[:want]
+    return list(found.values())
 
 
 def later_launches(specs: list[dict], index: int) -> list[dict]:
@@ -509,30 +510,32 @@ def restore(spec: dict, claimed: set[str], index: int, total: int,
     on_screen = mapped()
     known = {c["address"] for c in on_screen} | claimed
     cold = not any(c.get("class") == app for c in on_screen)
-    dispatch("exec_cmd", f"uwsm app -- {cmd}")
+    launch_command = f"uwsm app -- {cmd}"
+    dispatch("exec_cmd", launch_command)
 
     win = find_new(known, WINDOW_TIMEOUT, app)
+    if win is not None and cold and siblings:
+        opened = wait_for_own_restore(app, known, 1 + len(siblings))
+        if not opened:
+            print(f"  ! {app}: startup window disappeared before placement")
+            return False
+        reserve_existing([spec, *siblings], opened)
+        adopted = sum(s["_adopt_address"] is not None for s in siblings)
+        if adopted:
+            print(f"[{index}/{total}] {app}: reopened {adopted} more saved "
+                  f"window(s) itself; adopting them instead of launching again")
+        address = spec["_adopt_address"]
+        win = next((c for c in opened if c["address"] == address), None)
+        if win is None:
+            # Every observed window matched a later spec. Keep those matches
+            # and request a new window for the current spec.
+            known.update(c["address"] for c in mapped())
+            dispatch("exec_cmd", launch_command)
+            win = find_new(known, WINDOW_TIMEOUT, app)
+
     if win is None:
         print(f"[{index}/{total}] {app}: no window after {WINDOW_TIMEOUT:.0f}s{detail}")
         return False
-
-    if cold and siblings:
-        extra = wait_for_own_restore(app, known | {win["address"]}, len(siblings))
-        if extra:
-            # Match the windows the app opened to the saved ones by title; the
-            # one left for this spec is the one it places now.
-            reserve_existing([spec, *siblings], [win, *extra])
-            mine = spec.get("_adopt_address")
-            if mine is None:
-                # Fewer windows than saved ones, and the siblings matched them
-                # all by title: this launch still owns one, so take the last
-                # sibling's; that sibling launches the app as before.
-                donor = [s for s in siblings if s.get("_adopt_address")][-1]
-                mine, donor["_adopt_address"] = donor["_adopt_address"], None
-                spec["_adopt_address"] = mine
-            win = next((c for c in [win, *extra] if c["address"] == mine), win)
-            print(f"[{index}/{total}] {app}: reopened {len(extra)} more saved "
-                  f"window(s) itself; adopting them instead of launching again")
 
     claimed.add(win["address"])
     spec["_restored_address"] = win["address"]

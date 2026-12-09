@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import itertools
 import sys
 import unittest
 from pathlib import Path
@@ -117,7 +118,7 @@ class SelfRestore(unittest.TestCase):
         self.assertEqual(desktop.started, 2)
         self.assertEqual(self.placed, {"one": "0xa", "two": "0xb", "three": "0xc"})
 
-    def test_this_launch_keeps_a_window_when_siblings_match_them_all(self) -> None:
+    def test_partial_self_restore_keeps_exact_matches_for_later_specs(self) -> None:
         desktop = FakeDesktop([
             [window("0xa", "two"), window("0xb", "three")],
             [window("0xc", "late")],
@@ -126,8 +127,38 @@ class SelfRestore(unittest.TestCase):
         self.run_restore(desktop, self.specs("one", "two", "three"))
 
         self.assertEqual(desktop.started, 2)
-        self.assertEqual(len(set(self.placed.values())), 3)
-        self.assertEqual(self.placed["two"], "0xa")
+        self.assertEqual(self.placed, {"one": "0xc", "two": "0xa", "three": "0xb"})
+
+    def test_wait_returns_the_live_address_when_a_window_is_replaced(self) -> None:
+        old = window("0xa", "loading")
+        new = window("0xb", "project")
+        snapshots = itertools.chain([[old]], itertools.repeat([new]))
+        elapsed = 0.0
+
+        def sleep(delay: float) -> None:
+            nonlocal elapsed
+            elapsed += delay
+
+        with (
+            patch.object(replay, "mapped", side_effect=snapshots),
+            patch.object(replay.time, "monotonic", side_effect=lambda: elapsed),
+            patch.object(replay.time, "sleep", side_effect=sleep),
+            patch.object(replay, "POLL", 1.0),
+        ):
+            found = replay.wait_for_own_restore(ZED, set(), 2)
+
+        self.assertEqual(found, [new])
+        self.assertEqual(elapsed, 4.0)
+
+    def test_exact_matches_are_kept_when_the_app_reopens_extra_windows(self) -> None:
+        desktop = FakeDesktop([
+            [window("0xe", "scratch"), window("0xa", "one"), window("0xb", "two")],
+        ])
+
+        self.run_restore(desktop, self.specs("one", "two"))
+
+        self.assertEqual(desktop.started, 1)
+        self.assertEqual(self.placed, {"one": "0xa", "two": "0xb"})
 
 
 if __name__ == "__main__":
