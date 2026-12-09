@@ -4,6 +4,10 @@ User-visible changes to OmaSession are recorded here. Marketplace verification
 is a separate process tied to the exact repository commit in its verification
 request.
 
+## Unreleased
+
+- An app that reopens its own windows when it starts, such as Zed with `"restore_on_startup": "last_session"`, no longer gets an extra empty window. The restore started the app once, moved on at its first window, and started it again for the next saved window before the app had shown the rest, so Zed added an "empty project" window. After starting an app that has more saved windows, the restore now waits until no new window has appeared for 3 seconds and uses the windows the app opened itself, matched to the saved ones by title. An app that reopens nothing costs that wait once.
+
 ## 0.6.3 — 2026-11-26
 
 - Chrome windows come back with their tabs more often after a reboot from the menu. Omarchy closes the windows one by one at shutdown, and Chrome can leave a record for a tab that has no window between those closes. The repair that undoes the closes took that record for activity after the shutdown and stopped early, so only the last windows were reopened. It now ignores the record. On a saved session where the repair used to bring back two of five windows, it now brings back all five.
