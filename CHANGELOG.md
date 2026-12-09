@@ -4,6 +4,10 @@ User-visible changes to OmaSession are recorded here. Marketplace verification
 is a separate process tied to the exact repository commit in its verification
 request.
 
+## Unreleased
+
+- Ghostty windows opened from the launcher come back in their own folders after a reboot. They all run in one Ghostty process, so the save can't tell from the process which shell belongs to which window and reads the folder from the window title instead. It now also understands the titles Ghostty shortens from the left (`…/github/project`) and app titles that end in ` - <folder>`. When two shells could match a title, the window still saves no folder.
+
 ## 0.6.3 — 2026-11-26
 
 - Chrome windows come back with their tabs more often after a reboot from the menu. Omarchy closes the windows one by one at shutdown, and Chrome can leave a record for a tab that has no window between those closes. The repair that undoes the closes took that record for activity after the shutdown and stopped early, so only the last windows were reopened. It now ignores the record. On a saved session where the repair used to bring back two of five windows, it now brings back all five.

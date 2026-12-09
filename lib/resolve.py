@@ -263,6 +263,41 @@ def _children(pid) -> list[str]:
         return []
 
 
+def _title_names_cwd(title: str, cwd: str) -> bool:
+    """Whether a terminal title points at this directory.
+
+    Only consulted when several shells share one terminal process (Ghostty's
+    GTK single-instance mode serves every window from one pid), and only
+    trusted when exactly one candidate matches -- so each form here has to be
+    specific enough that two sibling shells rarely both satisfy it.
+
+    Forms seen on real titles:
+      * `user@host:~/src/app`, `host:/srv`      -- prompt-style, ":" + path
+      * `zsh | app`                            -- " | " + basename
+      * `~/src/app`, `/srv`                    -- the bare path
+      * `…/github/pi-napkin`                   -- a path shortened from the left
+      * `π - wifi-reboot - .omarchy`           -- an app title ending " - " + basename
+    """
+    home = str(Path.home())
+    tilde = ("~" + cwd[len(home):]
+             if cwd == home or cwd.startswith(home + "/") else cwd)
+    name = Path(cwd).name
+    if title in (cwd, tilde):
+        return True
+    if any(title.endswith(s) for s in (":" + cwd, ":" + tilde)):
+        return True
+    if name and any(title.endswith(s) for s in (" | " + name, " - " + name)):
+        return True
+    # A left-truncated path: everything after the ellipsis must be a whole
+    # trailing run of path components, not a fragment of the last one.
+    for mark in ("…/", ".../"):
+        if title.startswith(mark):
+            tail = title[len(mark):]
+            if tail and cwd.endswith("/" + tail):
+                return True
+    return False
+
+
 def child_cwd(pid: int, title: str = "", allow_title: bool = False) -> tuple[str | None, str]:
     """The directory a terminal's shell is in, and why, or (None, reason).
 
@@ -318,15 +353,7 @@ def child_cwd(pid: int, title: str = "", allow_title: bool = False) -> tuple[str
         return candidates[0][0], f"shell: {candidates[0][1]}"
     if len(distinct) > 1:
         if allow_title and title:
-            matches = {cwd for cwd in distinct if any(
-                title.endswith(suffix) for suffix in (
-                    " | " + Path(cwd).name,
-                    ":" + cwd,
-                    ":" + ("~" + cwd[len(str(Path.home())):]
-                            if cwd == str(Path.home()) or
-                            cwd.startswith(str(Path.home()) + "/") else cwd),
-                )
-            )}
+            matches = {cwd for cwd in distinct if _title_names_cwd(title, cwd)}
             if len(matches) == 1:
                 return matches.pop(), "live shell directory matched by Ghostty title"
         return None, (f"{len(distinct)} shells under this terminal; "
