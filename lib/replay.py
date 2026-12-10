@@ -1234,7 +1234,7 @@ def main() -> int:
         place_staged()
     # Groups collapse several windows into one tile, so they have to exist
     # before the split tree is rebuilt from those tiles.
-    restore_groups(all_windows, hypr, lua)
+    restore_groups(windows, hypr, lua, all_specs=all_windows)
     # Retain excluded apps on affected desks for the completeness check. An
     # app-only restore must not stretch half of a saved layout over the desk
     # just because its other apps have not been opened yet.

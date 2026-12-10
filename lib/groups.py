@@ -17,6 +17,7 @@ import subprocess
 
 
 SUCCESS = "omasession-groups-ok"
+PARTIAL = "omasession-groups-partial"
 
 
 @dataclass(frozen=True)
@@ -100,11 +101,28 @@ def membership(clients: list[dict], state: dict[str, tuple[str, bool]]) -> dict[
             continue
         clusters.setdefault(tuple(raw), []).append(client)
 
-    def sort_key(item: tuple[tuple[str, ...], list[dict]]) -> tuple[str, tuple[str, ...]]:
+    def ws_sort_key(ws_id: object) -> tuple[int, int, str]:
+        if isinstance(ws_id, int) and not isinstance(ws_id, bool):
+            return (0, ws_id, "")
+        text = str(ws_id)
+        if text.lstrip("-").isdigit():
+            return (0, int(text), "")
+        return (1, 0, text)
+
+    def sort_key(item: tuple[tuple[str, ...], list[dict]]):
         key, wins = item
         workspace = wins[0].get("workspace")
         ws_id = workspace.get("id") if isinstance(workspace, dict) else ""
-        return (str(ws_id), key)
+        by_addr = {c["address"]: c for c in wins}
+        classes = tuple(str(by_addr[a].get("class", "")) for a in key if a in by_addr)
+        at = wins[0].get("at")
+        pos = (
+            (int(at[0]), int(at[1]))
+            if isinstance(at, list) and len(at) == 2
+            and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in at)
+            else (0, 0)
+        )
+        return (ws_sort_key(ws_id), pos, classes, key)
 
     fields: dict[str, dict] = {}
     visible = {c.get("address"): bool(c.get("visible")) for c in clients}
@@ -134,15 +152,33 @@ def membership(clients: list[dict], state: dict[str, tuple[str, bool]]) -> dict[
     return fields
 
 
-def plans(specs: list[dict]) -> list[GroupPlan]:
-    """Groups with at least two windows that actually came back."""
+def plans(specs: list[dict], all_specs: list[dict] | None = None) -> list[GroupPlan]:
+    """Groups with at least two windows that actually came back.
+
+    When `all_specs` is given (such as an app-only or policy-filtered restore),
+    any group that has a saved member omitted from `specs` is skipped so an
+    existing mixed-app live group is not torn down.
+    """
+    excluded_groups: set[tuple[str, int]] = set()
+    if all_specs is not None:
+        included_ids = {id(spec) for spec in specs}
+        for spec in all_specs:
+            if id(spec) in included_ids:
+                continue
+            gid = _group_id(spec)
+            if gid is not None:
+                excluded_groups.add((str(spec.get("workspace", "1")), gid))
+
     buckets: dict[tuple[str, int], dict[str, dict]] = defaultdict(dict)
     for spec in specs:
         gid = _group_id(spec)
         addr = spec.get("_restored_address")
         if gid is None or not isinstance(addr, str) or not addr:
             continue
-        buckets[(str(spec.get("workspace", "1")), gid)].setdefault(addr, spec)
+        key = (str(spec.get("workspace", "1")), gid)
+        if key in excluded_groups:
+            continue
+        buckets[key].setdefault(addr, spec)
 
     planned = []
     for members in buckets.values():
@@ -225,10 +261,10 @@ def script(planned: list[GroupPlan], encode) -> str:
     for plan in planned:
         want = "{" + ",".join(encode(f"address:{addr}") for addr in plan.addresses) + "}"
         calls.append(
-            "apply("
+            "step(function() apply("
             f"{want}, {plan.active_index}, "
             f"{'true' if plan.locked else 'false'}, "
-            f"{'true' if plan.fullscreen else 'false'})"
+            f"{'true' if plan.fullscreen else 'false'}) end)"
         )
     body = " ".join(calls)
     return f"""
@@ -248,13 +284,38 @@ local function matches(group, want, active, locked)
   end
   return group.current_index == active and (group.locked and true or false) == locked
 end
+local function ensure_fullscreen(sel)
+  local window = hl.get_window(sel)
+  if window ~= nil and window.fullscreen ~= 2 then
+    run(hl.dsp.window.fullscreen_state({{window = sel, internal = 2, client = 2}}))
+  end
+end
 local function apply(want, active, locked, fullscreen)
   local function ungroup(sel)
     local window = hl.get_window(sel)
-    if window ~= nil and window.group ~= nil then run(hl.dsp.group.toggle({{window = sel}})) end
+    if window == nil or window.group == nil then return end
+    local group = window.group
+    if group.size ~= nil and group.size > 1 then
+      pcall(function() group:remove(window) end)
+    else
+      run(hl.dsp.group.toggle({{window = sel}}))
+    end
+    window = hl.get_window(sel)
+    if window ~= nil and window.group ~= nil then
+      run(hl.dsp.group.toggle({{window = sel}}))
+    end
   end
   local head = hl.get_window(want[1])
-  if head ~= nil and matches(head.group, want, active, locked) then return end
+  if head ~= nil and matches(head.group, want, active, locked) then
+    if fullscreen then ensure_fullscreen(want[active]) end
+    return
+  end
+  for _, sel in ipairs(want) do
+    local window = hl.get_window(sel)
+    if window ~= nil and window.fullscreen ~= nil and window.fullscreen ~= 0 then
+      run(hl.dsp.window.fullscreen_state({{window = sel, internal = 0, client = 0}}))
+    end
+  end
   for _, sel in ipairs(want) do ungroup(sel) end
   run(hl.dsp.group.toggle({{window = want[1]}}))
   head = hl.get_window(want[1])
@@ -264,39 +325,60 @@ local function apply(want, active, locked, fullscreen)
     local window = hl.get_window(want[i])
     if window == nil then error('missing group window') end
     group:add(window, i)
-    group = head.group
+    head = hl.get_window(want[1])
+    group = head and head.group
+    if group == nil then error('group vanished while adding window') end
   end
   if group.current_index ~= active then
     run(hl.dsp.group.active({{index = active, window = want[1]}}))
   end
-  group = head.group
+  head = hl.get_window(want[1])
+  group = head and head.group
+  if group == nil then error('group vanished after activating tab') end
   if locked ~= (group.locked and true or false) then
     run(hl.dsp.group.lock({{action = locked and 'on' or 'off', window = want[1]}}))
   end
-  if fullscreen then
-    run(hl.dsp.window.fullscreen_state({{window = want[active], internal = 2, client = 2}}))
-  end
+  if fullscreen then ensure_fullscreen(want[active]) end
   head = hl.get_window(want[1])
   if head == nil or not matches(head.group, want, active, locked) then
     error('group did not match the snapshot')
   end
 end
+local succeeded = 0
+local errs = {{}}
+local function step(fn)
+  local ok, err = pcall(fn)
+  if ok then
+    succeeded = succeeded + 1
+  else
+    errs[#errs + 1] = tostring(err)
+  end
+end
 local focused = hl.get_active_window()
-local ok, err = pcall(function() {body} end)
-if focused ~= nil then pcall(function() run(hl.dsp.focus({{window = focused}})) end) end
-if not ok then return 'omasession-groups-error: ' .. tostring(err) end
-return '{SUCCESS}'
+local focused_addr = address(focused)
+{body}
+if focused_addr ~= '' then
+  pcall(function()
+    local target = hl.get_window('address:' .. focused_addr)
+    if target ~= nil and target.group ~= nil and target.group.current ~= nil then
+      target = target.group.current
+    end
+    if target ~= nil then run(hl.dsp.focus({{window = target}})) end
+  end)
+end
+if #errs == 0 then return '{SUCCESS}' end
+return '{PARTIAL}:' .. tostring(succeeded) .. ': ' .. table.concat(errs, '; ')
 """
 
 
-def restore(specs: list[dict], hypr, encode) -> int:
+def restore(specs: list[dict], hypr, encode, all_specs: list[dict] | None = None) -> int:
     """Rebuild saved groups. Returns how many were confirmed.
 
     A compositor failure is printed and otherwise ignored: the windows are
     already placed, and the tiled rebuild will skip a workspace whose groups
     did not come back.
     """
-    planned = plans(specs)
+    planned = plans(specs, all_specs=all_specs)
     if not planned:
         return 0
     try:
@@ -304,8 +386,18 @@ def restore(specs: list[dict], hypr, encode) -> int:
     except (OSError, subprocess.SubprocessError) as exc:
         print(f"[groups] {exc}")
         return 0
-    if response != SUCCESS:
-        print(f"[groups] {response or 'compositor did not confirm the groups'}")
-        return 0
-    print(f"[groups] restored {len(planned)} tab group(s)")
-    return len(planned)
+    if response == SUCCESS:
+        print(f"[groups] restored {len(planned)} tab group(s)")
+        return len(planned)
+    if response.startswith(PARTIAL + ":"):
+        rest = response[len(PARTIAL) + 1:]
+        count_text, _, detail = rest.partition(": ")
+        if count_text.isdigit():
+            done = int(count_text)
+            if done > 0:
+                print(f"[groups] restored {done}/{len(planned)} tab group(s): {detail}")
+                return done
+            print(f"[groups] {detail or 'compositor did not confirm the groups'}")
+            return 0
+    print(f"[groups] {response or 'compositor did not confirm the groups'}")
+    return 0

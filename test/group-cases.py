@@ -54,14 +54,27 @@ class MembershipCases(unittest.TestCase):
 
     def test_two_groups_keep_separate_ids_in_workspace_order(self) -> None:
         clients = [
-            client("0xc", ["0xc", "0xd"], ws=2, visible=True),
-            client("0xd", ["0xc", "0xd"], ws=2),
-            client("0xa", ["0xa", "0xb"], ws=1, visible=True),
-            client("0xb", ["0xa", "0xb"], ws=1),
+            client("0xc", ["0xc", "0xd"], ws=10, visible=True),
+            client("0xd", ["0xc", "0xd"], ws=10),
+            client("0xa", ["0xa", "0xb"], ws=2, visible=True),
+            client("0xb", ["0xa", "0xb"], ws=2),
         ]
         saved = groups.membership(clients, {})
         self.assertEqual(saved["0xa"]["group"], 1)
         self.assertEqual(saved["0xc"]["group"], 2)
+
+    def test_same_workspace_groups_order_stably_across_address_changes(self) -> None:
+        def make(left_addrs, right_addrs):
+            return [
+                {**client(left_addrs[0], left_addrs, ws=1, visible=True), "class": "slack", "at": [10, 10]},
+                {**client(left_addrs[1], left_addrs, ws=1), "class": "chrome", "at": [10, 10]},
+                {**client(right_addrs[0], right_addrs, ws=1, visible=True), "class": "foot", "at": [500, 10]},
+                {**client(right_addrs[1], right_addrs, ws=1), "class": "ghostty", "at": [500, 10]},
+            ]
+        first = groups.membership(make(["0x1", "0x2"], ["0x8", "0x9"]), {})
+        swapped = groups.membership(make(["0x9", "0xa"], ["0x1", "0x2"]), {})
+        self.assertEqual(first["0x1"]["group"], swapped["0x9"]["group"])
+        self.assertEqual(first["0x8"]["group"], swapped["0x1"]["group"])
 
     def test_a_single_address_is_not_a_saved_group(self) -> None:
         # A one-address grouped list is still grouped live, so Dwindle leaves
@@ -89,6 +102,21 @@ class PlanCases(unittest.TestCase):
                   "_restored_address": "0xa"}]
         self.assertEqual(groups.plans(specs), [])
 
+    def test_filtered_restore_skips_mixed_app_groups(self) -> None:
+        foot1 = {"workspace": "1", "app_id": "foot", "group": 1, "group_index": 1,
+                 "group_active": True, "_restored_address": "0xa"}
+        chrome = {"workspace": "1", "app_id": "chrome", "group": 1, "group_index": 2}
+        foot2 = {"workspace": "1", "app_id": "foot", "group": 1, "group_index": 3,
+                 "_restored_address": "0xb"}
+        foot3 = {"workspace": "2", "app_id": "foot", "group": 2, "group_index": 1,
+                 "group_active": True, "_restored_address": "0xc"}
+        foot4 = {"workspace": "2", "app_id": "foot", "group": 2, "group_index": 2,
+                 "_restored_address": "0xd"}
+        all_specs = [foot1, chrome, foot2, foot3, foot4]
+        filtered = [foot1, foot2, foot3, foot4]
+        planned = groups.plans(filtered, all_specs=all_specs)
+        self.assertEqual([p.addresses for p in planned], [("0xc", "0xd")])
+
     def test_the_front_tab_stands_for_the_tile(self) -> None:
         specs = [
             {"workspace": "1", "group": 1, "group_index": 1, "_restored_address": "0xa",
@@ -113,6 +141,8 @@ class ScriptCases(unittest.TestCase):
         self.assertIn("apply(", text)
         self.assertIn(", 2, true, false)", text)
         self.assertIn(groups.SUCCESS, text)
+        self.assertIn("group:remove(window)", text)
+        self.assertIn("target.group.current", text)
 
     def test_a_confirmed_script_is_a_restored_group(self) -> None:
         specs = [
@@ -123,6 +153,17 @@ class ScriptCases(unittest.TestCase):
         self.assertEqual(groups.restore(specs, hypr, replay.lua), 1)
         hypr.return_value = "omasession-groups-error: nope"
         self.assertEqual(groups.restore(specs, hypr, replay.lua), 0)
+
+    def test_partial_script_confirmation_returns_confirmed_count(self) -> None:
+        specs = [
+            {"workspace": "1", "group": 1, "group_index": 1, "_restored_address": "0xa"},
+            {"workspace": "1", "group": 1, "group_index": 2, "_restored_address": "0xb"},
+            {"workspace": "2", "group": 2, "group_index": 1, "_restored_address": "0xc"},
+            {"workspace": "2", "group": 2, "group_index": 2, "_restored_address": "0xd"},
+        ]
+        hypr = Mock(return_value=f"{groups.PARTIAL}:1: missing group window\n")
+        self.assertEqual(groups.restore(specs, hypr, replay.lua), 1)
+        self.assertEqual(hypr.call_args.args[0].count("step(function() apply("), 2)
 
 
 class PreviewCases(unittest.TestCase):
@@ -155,6 +196,20 @@ class HistoryCases(unittest.TestCase):
         same = windows("slack")
         same[0]["title"] = "other"
         self.assertEqual(history.shape(windows("slack")), history.shape(same))
+
+    def test_renumbering_groups_does_not_change_history_shape(self) -> None:
+        def desktop(first_gid: int, second_gid: int) -> list[dict]:
+            return [
+                {"workspace": "1", "order": 0, "app_id": "slack", "launch_cmd": "slack",
+                 "group": first_gid, "group_index": 1, "group_active": True},
+                {"workspace": "1", "order": 1, "app_id": "chrome", "launch_cmd": "chrome",
+                 "group": first_gid, "group_index": 2},
+                {"workspace": "1", "order": 2, "app_id": "foot", "launch_cmd": "foot",
+                 "group": second_gid, "group_index": 1, "group_active": True},
+                {"workspace": "1", "order": 3, "app_id": "ghostty", "launch_cmd": "ghostty",
+                 "group": second_gid, "group_index": 2},
+            ]
+        self.assertEqual(history.shape(desktop(1, 2)), history.shape(desktop(2, 1)))
 
 
 if __name__ == "__main__":

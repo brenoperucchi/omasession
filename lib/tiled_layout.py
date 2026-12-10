@@ -149,12 +149,57 @@ def projected_rects(tree, region):
     return {**projected_rects(tree["left"], left), **projected_rects(tree["right"], right)}
 
 
-def rectangle(position, size, pad):
+def _opt_bool(name, default=False):
+    data = option(name)
+    if "bool" in data:
+        return bool(data["bool"])
+    if "int" in data:
+        return bool(data["int"])
+    return default
+
+
+def _opt_num(name, default=0.0):
+    data = option(name)
+    val = data.get("int", data.get("float", default))
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+        raise ValueError(f"invalid option {name}")
+    return float(val)
+
+
+def groupbar_config():
+    """Read Hyprland's groupbar options to match CHyprGroupBarDecoration top extents."""
+    if not _opt_bool("group:groupbar:enabled", False):
+        return None
+    gaps_out = _opt_num("group:groupbar:gaps_out", 2)
+    indicator_height = _opt_num("group:groupbar:indicator_height", 3)
+    indicator_gap = _opt_num("group:groupbar:indicator_gap", 0)
+    keep_upper_gap = _opt_bool("group:groupbar:keep_upper_gap", True)
+    stacked = _opt_bool("group:groupbar:stacked", False)
+    gradients = _opt_bool("group:groupbar:gradients", False)
+    render_titles = _opt_bool("group:groupbar:render_titles", True)
+    height = _opt_num("group:groupbar:height", 14) if (gradients or render_titles) else 0.0
+    return {
+        "one_bar": gaps_out + indicator_height + indicator_gap + height,
+        "upper_gap": gaps_out if keep_upper_gap else 0.0,
+        "stacked": stacked,
+    }
+
+
+def groupbar_top(config, member_count):
+    """Reserved top height of a tab group's groupbar, or 0 for ungrouped tiles."""
+    if config is None or member_count < 2:
+        return 0.0
+    bars = config["one_bar"] * member_count if config["stacked"] else config["one_bar"]
+    return max(0.0, bars + config["upper_gap"])
+
+
+def rectangle(position, size, pad, top_extra=0.0):
     x, y = position
     width, height = size
-    if not all(math.isfinite(v) for v in (x, y, width, height)) or width <= 0 or height <= 0:
+    if (not all(math.isfinite(v) for v in (x, y, width, height, top_extra))
+            or width <= 0 or height <= 0 or top_extra < 0):
         raise ValueError("invalid window geometry")
-    return (x - pad, y - pad, x + width + pad, y + height + pad)
+    return (x - pad, y - pad - top_extra, x + width + pad, y + height + pad)
 
 
 def groups_match(current, leaves: set[str], members: dict[str, frozenset[str]]) -> bool:
@@ -168,7 +213,7 @@ def groups_match(current, leaves: set[str], members: dict[str, frozenset[str]]) 
     return all(live_group(w.get("grouped")) == members.get(w["address"]) for w in current)
 
 
-def verify(tree, ws, pad, members):
+def verify(tree, ws, pad, members, bar_cfg=None):
     current = [w for w in query("clients") if w.get("mapped") and
                str(w.get("workspace", {}).get("id", "")) == str(ws) and not w.get("floating")]
     leaves = set(projected_rects(tree, (0, 0, 1, 1)))
@@ -176,7 +221,9 @@ def verify(tree, ws, pad, members):
         return False
     if any(w.get("fullscreen") or w.get("hidden") or w.get("pinned") for w in current):
         return False
-    items = [{"address": w["address"], "rect": rectangle(w["at"], w["size"], pad)}
+    items = [{"address": w["address"],
+              "rect": rectangle(w["at"], w["size"], pad,
+                                groupbar_top(bar_cfg, len(members.get(w["address"], ()))))}
              for w in current if w["address"] in leaves]
     expected = projected_rects(tree, bounds(items))
     return all(abs(a - b) <= TOLERANCE for item in items
@@ -192,12 +239,20 @@ def restore_tiled(specs, hypr, encode):
             groups[str(spec.get("workspace", "1"))].append(spec)
     groups = {ws: windows for ws, windows in groups.items() if len(windows) > 1}
     # Incomplete/app-only restores must not reconstruct a subset of a desk.
+    ws_tiles = {}
     for ws, windows in list(groups.items()):
         addresses = {w.get("_restored_address") for w in windows}
         if None in addresses or len(addresses) != len(windows) or any(w.get("fullscreen") for w in windows):
             print(f"[layout] ws{ws}: incomplete or fullscreen snapshot, skipped")
             result.skipped += 1
             del groups[ws]
+            continue
+        reps, members = group_tiles(windows)
+        if len(reps) < 2:
+            # One tab group alone is one tile; no splits to reconstruct.
+            del groups[ws]
+            continue
+        ws_tiles[ws] = (reps, members)
     if not groups:
         return result
     try:
@@ -208,6 +263,7 @@ def restore_tiled(specs, hypr, encode):
         for name in ("dwindle:preserve_split", "dwindle:use_active_for_splits"):
             if not option(name).get("bool"):
                 raise ValueError(f"{name} must be enabled")
+        bar_cfg = groupbar_config() if any(members for _, members in ws_tiles.values()) else None
         workspaces = {str(w["id"]): w for w in query("workspaces")}
         monitors = {m["name"] for m in query("monitors")}
         focused = query("activewindow").get("address")
@@ -230,11 +286,13 @@ def restore_tiled(specs, hypr, encode):
                 raise ValueError("missing or extra tiled windows")
             if any(w.get("fullscreen") or w.get("hidden") or w.get("pinned") for w in tiled):
                 raise ValueError("fullscreen, hidden or pinned windows")
-            reps, members = group_tiles(windows)
+            reps, members = ws_tiles[ws]
             if not groups_match(tiled, {w["_restored_address"] for w in reps}, members):
                 raise ValueError("grouped windows do not match the snapshot")
             items = [{"address": w["_restored_address"],
-                      "rect": rectangle(w["position"], w["size"], pad)} for w in reps]
+                      "rect": rectangle(w["position"], w["size"], pad,
+                                        groupbar_top(bar_cfg, len(members.get(w["_restored_address"], ()))))}
+                     for w in reps]
             tree = split_tree(items)
             monitor = windows[0].get("monitor")
             move_monitor = monitor in monitors and workspace.get("monitor") != monitor
@@ -245,16 +303,28 @@ def restore_tiled(specs, hypr, encode):
             result.skipped += 1
             continue
 
+        # Temporarily lock unlocked groups while re-tiling so group:auto_group
+        # cannot absorb neighboring tiles when they are unfloated.
+        unlocked_reps = [
+            rep["_restored_address"] for rep in reps
+            if rep["_restored_address"] in members and not any(
+                w.get("group_locked") for w in windows
+                if w["_restored_address"] in members[rep["_restored_address"]]
+            )
+        ]
+
         # Commands execute in one Lua call. pcall guarantees cleanup after a
         # rejected dispatch; a second cleanup call also handles IPC timeouts.
         commands = []
         if move_monitor:
             commands.append(f'hl.dsp.workspace.move({{workspace={encode(int(ws))},monitor={encode(monitor)}}})')
+        commands += [f'hl.dsp.group.lock({{action="on",window={encode("address:" + addr)}}})' for addr in unlocked_reps]
         commands += [f'hl.dsp.window.float({{window={encode("address:" + item["address"])},action="on"}})' for item in items]
         commands.append(f'hl.dsp.window.float({{window={encode("address:" + first_leaf(tree))},action="off"}})')
         commands += tree_commands(tree, encode)
         cleanup = ['hl.dsp.layout("preselect none")']
         cleanup += [f'hl.dsp.window.float({{window={encode("address:" + item["address"])},action="off"}})' for item in items]
+        cleanup += [f'hl.dsp.group.lock({{action="off",window={encode("address:" + addr)}}})' for addr in unlocked_reps]
         if focused:
             cleanup.append(f'hl.dsp.focus({{window={encode("address:" + focused)}}})')
         elif active_ws is not None:
@@ -266,7 +336,7 @@ def restore_tiled(specs, hypr, encode):
             if warning:
                 print(f"[layout] ws{ws}: cleanup incomplete:{warning}")
             deadline = time.monotonic() + 1.5
-            while not verify(tree, ws, pad, members):
+            while not verify(tree, ws, pad, members, bar_cfg):
                 if time.monotonic() >= deadline:
                     raise ValueError("resulting geometry did not match the saved split tree")
                 time.sleep(0.1)
