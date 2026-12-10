@@ -158,6 +158,36 @@ class Reconstruction(unittest.TestCase):
         self.assertEqual(self.run_restore().skipped, 1)
         self.hypr.assert_not_called()
 
+    def test_a_saved_group_is_one_tile(self):
+        self.specs.append({
+            "workspace": "9", "position": [7, 7], "size": [46, 86], "monitor": "DP-1",
+            "_restored_address": "0xc", "group": 1, "group_index": 2,
+        })
+        self.specs[0].update(group=1, group_index=1, group_active=True)
+        self.data["clients"].append({
+            "address": "0xc", "workspace": {"id": 9}, "mapped": True, "floating": False,
+            "at": [7, 7], "size": [46, 86], "grouped": ["0xa", "0xc"],
+        })
+        self.data["clients"][0]["grouped"] = ["0xa", "0xc"]
+        result = self.run_restore()
+        self.assertEqual((result.restored, result.skipped, result.failed), (3, 0, 0))
+        script = self.hypr.call_args.args[0]
+        self.assertIn(P.lua("address:0xa"), script)
+        self.assertIn(P.lua("address:0xb"), script)
+        self.assertNotIn(P.lua("address:0xc"), script)
+
+    def test_a_group_the_snapshot_does_not_record_is_untouched(self):
+        self.data["clients"][0]["grouped"] = ["0xa", "0xb"]
+        self.data["clients"][1]["grouped"] = ["0xa", "0xb"]
+        self.assertEqual(self.run_restore().skipped, 1)
+        self.hypr.assert_not_called()
+
+    def test_a_saved_group_that_is_not_live_is_untouched(self):
+        self.specs[0].update(group=1, group_index=1, group_active=True)
+        self.specs[1].update(group=1, group_index=2)
+        self.assertEqual(self.run_restore().skipped, 1)
+        self.hypr.assert_not_called()
+
     def test_unsupported_window_states_are_untouched(self):
         for key, value in (("fullscreen", 2), ("hidden", True), ("grouped", ["0xa"]), ("pinned", True)):
             with self.subTest(key=key):

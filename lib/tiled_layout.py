@@ -11,6 +11,8 @@ import math
 import subprocess
 import time
 
+from groups import live_group, tiles as group_tiles
+
 
 TOLERANCE = 3
 SUCCESS = "omasession-layout-ok"
@@ -155,15 +157,27 @@ def rectangle(position, size, pad):
     return (x - pad, y - pad, x + width + pad, y + height + pad)
 
 
-def verify(tree, ws, pad):
+def groups_match(current, leaves: set[str], members: dict[str, frozenset[str]]) -> bool:
+    """The tiled windows are the saved tiles, plus the other tabs of those tiles."""
+    present = {w["address"] for w in current}
+    allowed = set(leaves)
+    for addr in leaves:
+        allowed.update(members.get(addr, ()))
+    if present != allowed or not leaves <= present:
+        return False
+    return all(live_group(w.get("grouped")) == members.get(w["address"]) for w in current)
+
+
+def verify(tree, ws, pad, members):
     current = [w for w in query("clients") if w.get("mapped") and
                str(w.get("workspace", {}).get("id", "")) == str(ws) and not w.get("floating")]
-    expected_addresses = set(projected_rects(tree, (0, 0, 1, 1)))
-    if {w["address"] for w in current} != expected_addresses:
+    leaves = set(projected_rects(tree, (0, 0, 1, 1)))
+    if not groups_match(current, leaves, members):
         return False
-    if any(w.get("fullscreen") or w.get("hidden") or w.get("grouped") for w in current):
+    if any(w.get("fullscreen") or w.get("hidden") or w.get("pinned") for w in current):
         return False
-    items = [{"address": w["address"], "rect": rectangle(w["at"], w["size"], pad)} for w in current]
+    items = [{"address": w["address"], "rect": rectangle(w["at"], w["size"], pad)}
+             for w in current if w["address"] in leaves]
     expected = projected_rects(tree, bounds(items))
     return all(abs(a - b) <= TOLERANCE for item in items
                for a, b in zip(item["rect"], expected[item["address"]]))
@@ -214,10 +228,13 @@ def restore_tiled(specs, hypr, encode):
             addresses = {w["_restored_address"] for w in windows}
             if {w["address"] for w in tiled} != addresses:
                 raise ValueError("missing or extra tiled windows")
-            if any(w.get("fullscreen") or w.get("hidden") or w.get("grouped") or w.get("pinned") for w in tiled):
-                raise ValueError("fullscreen, hidden, grouped or pinned windows")
+            if any(w.get("fullscreen") or w.get("hidden") or w.get("pinned") for w in tiled):
+                raise ValueError("fullscreen, hidden or pinned windows")
+            reps, members = group_tiles(windows)
+            if not groups_match(tiled, {w["_restored_address"] for w in reps}, members):
+                raise ValueError("grouped windows do not match the snapshot")
             items = [{"address": w["_restored_address"],
-                      "rect": rectangle(w["position"], w["size"], pad)} for w in windows]
+                      "rect": rectangle(w["position"], w["size"], pad)} for w in reps]
             tree = split_tree(items)
             monitor = windows[0].get("monitor")
             move_monitor = monitor in monitors and workspace.get("monitor") != monitor
@@ -249,7 +266,7 @@ def restore_tiled(specs, hypr, encode):
             if warning:
                 print(f"[layout] ws{ws}: cleanup incomplete:{warning}")
             deadline = time.monotonic() + 1.5
-            while not verify(tree, ws, pad):
+            while not verify(tree, ws, pad, members):
                 if time.monotonic() >= deadline:
                     raise ValueError("resulting geometry did not match the saved split tree")
                 time.sleep(0.1)

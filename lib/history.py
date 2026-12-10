@@ -3,9 +3,10 @@
 
 Every published save of `last` is copied to history-<UTC time> when the
 desktop's shape changed -- which windows, on which workspace, in which slot,
-launched how. Titles and geometry are left out of the comparison: a song or a
-page title changes every few seconds and would turn the history into a log of
-nothing. Old copies are thinned so the history reaches back without growing:
+launched how, and which tab group they share. Titles and geometry are left
+out of the comparison: a song or a page title changes every few seconds and
+would turn the history into a log of nothing. Old copies are thinned so the
+history reaches back without growing:
 
     last 15 minutes   every change
     to 2 hours        one per 15 minutes
@@ -58,7 +59,9 @@ def load(path: Path) -> list[dict]:
 def shape(windows: list[dict]) -> str:
     """What makes two saves the same desktop, ignoring titles and geometry."""
     rows = sorted(
-        (str(w.get("workspace")), w.get("order", -1), w.get("app_id", ""), w.get("launch_cmd") or "")
+        (str(w.get("workspace")), w.get("order", -1), w.get("app_id", ""),
+         w.get("launch_cmd") or "", w.get("group") or 0, w.get("group_index") or 0,
+         bool(w.get("group_active")), bool(w.get("group_locked")))
         for w in windows
     )
     return hashlib.sha256(json.dumps(rows).encode()).hexdigest()

@@ -105,10 +105,12 @@ the monitor they were on.
 
 **Dwindle tiled layouts.** On a workspace where every window came back,
 restore rebuilds the saved split directions and proportions and then checks
-the resulting tiles. A workspace with missing or extra tiles, unsupported
-settings or geometry that doesn't fit is skipped with a diagnostic. An
-app-only restore can't rebuild just one app's part of a mixed layout. See
-[`docs/tiled-layout.md`](docs/tiled-layout.md).
+the resulting tiles. A Hyprland tab group is one of those tiles: the windows
+in it are saved in tab order and put back into that group, with the same tab
+in front, before the splits are rebuilt. A workspace with missing or extra
+tiles, unsupported settings or geometry that doesn't fit is skipped with a
+diagnostic. An app-only restore can't rebuild just one app's part of a mixed
+layout. See [`docs/tiled-layout.md`](docs/tiled-layout.md).
 
 **Layouts that place windows by order.** Lua layouts (`hl.layout.register`)
 and similar ones put each window in a slot by the order it arrived. For

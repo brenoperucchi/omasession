@@ -18,9 +18,11 @@ fallback and cannot prove which identical window is which.
 
 - Dwindle, with `dwindle:preserve_split` and `dwindle:use_active_for_splits` enabled.
 - Uniform, symmetric inner gaps and borders compatible with the snapshot.
-- A complete rectangular partition of 2–64 saved tiles, with one distinct live
-  window per saved tile and no extra live tiles on the workspace.
-- No fullscreen, hidden, pinned or grouped participating windows.
+- A complete rectangular partition of 2–64 saved tiles. A tab group is one
+  tile: every member is on the workspace, and no extra tile is. The snapshot
+  records the tab order and which tab is in front.
+- No fullscreen, hidden or pinned participating windows. A group the snapshot
+  does not record is left unchanged.
 
 The saved monitor is used when available. If it is disconnected, the current
 monitor is retained and the proportions scale to the available area. Monitor
