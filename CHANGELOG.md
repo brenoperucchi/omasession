@@ -4,9 +4,9 @@ User-visible changes to OmaSession are recorded here. Marketplace verification
 is a separate process tied to the exact repository commit in its verification
 request.
 
-## Unreleased
+## 0.6.5 (2026-12-10)
 
-- When Zed and other apps reopen their own windows on startup, OmaSession can reuse those windows and match them to the saved layout by title. After the first window appears, it waits up to 15 seconds for the rest and moves on once it sees the expected number of windows or 3 seconds pass without a new one.
+- When Zed and other apps reopen their own windows on startup, OmaSession matches those windows by title and returns them to their saved workspaces. This keeps a second Zed launch from opening an empty project window. After the first window appears, OmaSession waits up to 15 seconds for the rest. It moves on once the expected windows are open or three seconds pass without a new window. Thanks to [Pier Carlo Cadoppi](https://github.com/cad0p) for the fix and the reboot test. [PR #21](https://github.com/brenoperucchi/omasession/pull/21)
 
 ## 0.6.4 — 2026-12-02
 
