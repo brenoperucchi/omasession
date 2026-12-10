@@ -49,6 +49,12 @@ BROWSER_TIMEOUT = 40.0
 BROWSER_QUIET = 10.0    # allow slower profiles to finish native session restore
 BROWSER_START = 4.0     # longest wait for a cold browser before handing it more profiles
 SETTLE = 0.4
+# An app started cold may reopen its own saved windows (Zed with
+# restore_on_startup = "last_session"). They map one by one, a moment apart:
+# measured 2026-12-09 on Zed 1.31, the second one was not up 1.2 s after the
+# first. Wait this long without a new window before deciding it reopened none.
+OWN_RESTORE_QUIET = 3.0
+OWN_RESTORE_TIMEOUT = 15.0
 
 # Ordered restore. A layout that places windows by the order they arrive -- a
 # Hyprland Lua layout (hl.layout.register), master -- cannot be rebuilt from
@@ -414,7 +420,49 @@ def release_parked(targets: dict[str, object] | None = None) -> int:
     return moved
 
 
-def restore(spec: dict, claimed: set[str], index: int, total: int) -> bool:
+def wait_for_own_restore(app: str, known: set[str], want: int) -> list[dict]:
+    """Windows of `app` the app opened by itself right after a cold start.
+
+    Returns once `want` new windows are up, or once none has appeared for
+    OWN_RESTORE_QUIET seconds -- an app that restores nothing costs that wait
+    once, at its first launch.
+    """
+    deadline = time.monotonic() + OWN_RESTORE_TIMEOUT
+    found: dict[str, dict] = {}
+    last_change = time.monotonic()
+    while time.monotonic() < deadline:
+        current = {c["address"]: c for c in mapped()
+                   if c["address"] not in known and c.get("class") == app}
+        if current.keys() != found.keys():
+            last_change = time.monotonic()
+        found = current
+        if len(found) >= want or time.monotonic() - last_change >= OWN_RESTORE_QUIET:
+            break
+        time.sleep(POLL)
+    return list(found.values())
+
+
+def later_launches(specs: list[dict], index: int) -> list[dict]:
+    """Specs after `index` (1-based) of the same app that will need a launch.
+
+    A spec already reserved for a window on screen adopts it; the rest would
+    each start the app again.
+    """
+    app = specs[index - 1].get("app_id")
+    return [s for s in specs[index:]
+            if s.get("app_id") == app and s.get("_adopt_address") is None]
+
+
+def restore(spec: dict, claimed: set[str], index: int, total: int,
+            siblings: list[dict] | None = None) -> bool:
+    """Bring back one saved window: adopt one on screen, or launch the app.
+
+    `siblings` are the later saved windows of the same app that would each
+    need a launch. When this launch starts the app cold, the app may reopen
+    them itself; those windows are handed to the siblings to adopt instead of
+    launching the app again, which would add an empty window (measured on Zed:
+    a second `zed` opened "empty project" next to the two it had restored).
+    """
     app = spec.get("app_id", "?")
     cmd = spec.get("launch_cmd")
     ws = spec.get("workspace", "1")
@@ -459,10 +507,32 @@ def restore(spec: dict, claimed: set[str], index: int, total: int) -> bool:
         head, sep, tail = cmd.partition(" -- ")
         cmd = f"{head} {flag}{sep}{tail}"
 
-    known = {c["address"] for c in mapped()} | claimed
-    dispatch("exec_cmd", f"uwsm app -- {cmd}")
+    on_screen = mapped()
+    known = {c["address"] for c in on_screen} | claimed
+    cold = not any(c.get("class") == app for c in on_screen)
+    launch_command = f"uwsm app -- {cmd}"
+    dispatch("exec_cmd", launch_command)
 
     win = find_new(known, WINDOW_TIMEOUT, app)
+    if win is not None and cold and siblings:
+        opened = wait_for_own_restore(app, known, 1 + len(siblings))
+        if not opened:
+            print(f"  ! {app}: startup window disappeared before placement")
+            return False
+        reserve_existing([spec, *siblings], opened)
+        adopted = sum(s["_adopt_address"] is not None for s in siblings)
+        if adopted:
+            print(f"[{index}/{total}] {app}: reopened {adopted} more saved "
+                  f"window(s) itself; adopting them instead of launching again")
+        address = spec["_adopt_address"]
+        win = next((c for c in opened if c["address"] == address), None)
+        if win is None:
+            # Every observed window matched a later spec. Keep those matches
+            # and request a new window for the current spec.
+            known.update(c["address"] for c in mapped())
+            dispatch("exec_cmd", launch_command)
+            win = find_new(known, WINDOW_TIMEOUT, app)
+
     if win is None:
         print(f"[{index}/{total}] {app}: no window after {WINDOW_TIMEOUT:.0f}s{detail}")
         return False
@@ -1227,7 +1297,7 @@ def main() -> int:
             ok += restore_browser(app, specs, title_records, claimed)
         reserve_existing(plain, mapped())
         for i, spec in enumerate(plain, start=1):
-            ok += restore(spec, claimed, i, len(plain))
+            ok += restore(spec, claimed, i, len(plain), later_launches(plain, i))
     finally:
         # Also on an exception: a window left parked would be hidden for good.
         place_staged()

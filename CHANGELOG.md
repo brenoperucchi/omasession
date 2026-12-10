@@ -4,6 +4,10 @@ User-visible changes to OmaSession are recorded here. Marketplace verification
 is a separate process tied to the exact repository commit in its verification
 request.
 
+## Unreleased
+
+- When Zed and other apps reopen their own windows on startup, OmaSession can reuse those windows and match them to the saved layout by title. After the first window appears, it waits up to 15 seconds for the rest and moves on once it sees the expected number of windows or 3 seconds pass without a new one.
+
 ## 0.6.4 — 2026-12-02
 
 - Saving a session no longer risks stalling on the file where Claude Code keeps a terminal's conversation id. The file is now opened without following symlinks or waiting on a pipe, checked as a plain file of the expected size, and read up to a fixed limit. If it is anything else, the terminal is saved without a conversation, as before. Before, a pipe in its place could block the read until the save timed out. Found in the marketplace review of 0.6.3.
