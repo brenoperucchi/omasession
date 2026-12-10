@@ -6,7 +6,7 @@ request.
 
 ## Unreleased
 
-- When several Ghostty windows share one process, OmaSession can recover a window's working directory from a full or shortened path in its title. The path must match exactly one shell.
+- Ghostty windows that share one process come back in their own folders. Ghostty serves every window from one process, so OmaSession could not tell which shell belonged to which window and brought them all back in the home folder. A save now asks Ghostty: each terminal has an ID, and Ghostty's `present-surface` action makes Hyprland report the window that holds it. Hyprland's `focus_on_activate` is turned off while it asks, so no window takes focus. The answer is kept per window, so each terminal is asked about once. Nothing is read from the window title, which a program in the terminal can set to anything.
 
 ## 0.6.3 — 2026-11-26
 

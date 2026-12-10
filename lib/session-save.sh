@@ -223,6 +223,19 @@ if ! clients="$(jq '
     exit 3
 fi
 
+# Ghostty serves every window from one process, so /proc alone cannot tell
+# which shell is in which window. Ghostty can: lib/ghostty_surfaces.py asks it
+# about each terminal it has not placed yet and caches the answer by window
+# address, where capture.py and annotate.py below read it. A desktop that has
+# not changed costs no question. If this fails, those windows only lose their
+# directory, as before; the save goes on.
+if [[ "${OMASESSION_GHOSTTY_SURFACES:-true}" != "false" ]]; then
+    OMASESSION_STATE_DIR="$STATE_DIR" timeout --kill-after=5 20 \
+        python3 "${BASH_SOURCE[0]%/*}/ghostty_surfaces.py" update <<<"$clients" >/dev/null \
+        || err "could not ask Ghostty which window each terminal is in -- their directories may be missing"
+fi
+export OMASESSION_STATE_DIR="$STATE_DIR"
+
 # Special workspaces (scratchpad) have negative ids and are excluded here, as
 # they are in the replay: neither side can place them. A desktop whose windows
 # are all scratchpadded therefore looks empty to this script, and the floor rule
@@ -432,7 +445,7 @@ jq --arg when "$(date -u +%FT%TZ)" --arg gen "$GENERATION" \
     windows: [ .[]
         | select(.mapped) | select(.workspace.id > 0)
         | . as $w
-        | {class, title, pid,
+        | {class, title, pid, address,
            workspace: .workspace.id,
            monitor: .monitor,
            monitorName: (($mons[]? | select(.id == $w.monitor) | .name) // null),

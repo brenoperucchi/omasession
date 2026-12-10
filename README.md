@@ -54,6 +54,11 @@ Ghostty, foot, kitty and Alacritty reopen in the directory they were in. A
 terminal attached to tmux reattaches to that same session instead of
 opening a bare shell ([`docs/plans/005`](docs/plans/005-tmux-session-recovery.md)).
 
+Ghostty serves all its windows from one process, so the process alone cannot
+say which shell is in which window. A save asks Ghostty instead, by the ID it
+gives each terminal (`GHOSTTY_SURFACE_ID`), once per new terminal, without
+moving focus. The directory never comes from the window title.
+
 A terminal can also come back running the program it had in the foreground.
 Only the programs you list are relaunched, since rerunning whatever was in
 front could repeat a build or a delete:

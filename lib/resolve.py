@@ -35,7 +35,11 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ghostty_surfaces  # noqa: E402
 
 # Exec= field codes, to strip. %% is an escaped percent and is left alone here
 # because it is handled before the split.
@@ -263,41 +267,7 @@ def _children(pid) -> list[str]:
         return []
 
 
-def _title_names_cwd(title: str, cwd: str) -> bool:
-    """Whether a terminal title points at this directory.
-
-    Only consulted when several shells share one terminal process (Ghostty's
-    GTK single-instance mode serves every window from one pid), and only
-    trusted when exactly one candidate matches -- so each form here has to be
-    specific enough that two sibling shells rarely both satisfy it.
-
-    Forms seen on real titles:
-      * `user@host:~/src/app`, `host:/srv`      -- prompt-style, ":" + path
-      * `zsh | app`                            -- " | " + basename
-      * `~/src/app`, `/srv`                    -- the bare path
-      * `…/github/pi-napkin`                   -- a path shortened from the left
-    """
-    home = str(Path.home())
-    tilde = ("~" + cwd[len(home):]
-             if cwd == home or cwd.startswith(home + "/") else cwd)
-    name = Path(cwd).name
-    if title in (cwd, tilde):
-        return True
-    if any(title.endswith(s) for s in (":" + cwd, ":" + tilde)):
-        return True
-    if name and title.endswith(" | " + name):
-        return True
-    # A left-truncated path: everything after the ellipsis must be a whole
-    # trailing run of path components, not a fragment of the last one.
-    for mark in ("…/", ".../"):
-        if title.startswith(mark):
-            tail = title[len(mark):]
-            if tail and cwd.endswith("/" + tail):
-                return True
-    return False
-
-
-def child_cwd(pid: int, title: str = "", allow_title: bool = False) -> tuple[str | None, str]:
+def child_cwd(pid: int, address: str = "") -> tuple[str | None, str]:
     """The directory a terminal's shell is in, and why, or (None, reason).
 
     /proc/<pid>/cwd is the emulator's own -- wherever it was started, almost
@@ -320,8 +290,14 @@ def child_cwd(pid: int, title: str = "", allow_title: bool = False) -> tuple[str
     Both now return no directory and a reason. An honest "not recovered" beats a
     confident wrong one: the wrong directory is indistinguishable from success
     until the user looks at the prompt.
+
+    The first case has one exact answer for Ghostty, whose single-instance mode
+    serves every window from one process: given the window's address, the
+    surfaces lib/ghostty_surfaces.py mapped to it name its own shells, by the
+    GHOSTTY_SURFACE_ID each was started with. Nothing is read from the title,
+    which the program running in the terminal sets to whatever it likes.
     """
-    candidates: list[tuple[str, str]] = []   # (cwd, comm)
+    candidates: list[tuple[str, str, str]] = []   # (cwd, comm, pid)
     saw_mux = False
     seen, queue = set(), [(str(pid), 0)]
     while queue:
@@ -341,20 +317,25 @@ def child_cwd(pid: int, title: str = "", allow_title: bool = False) -> tuple[str
                     saw_mux = True
                     continue
                 try:
-                    candidates.append((os.readlink(f"/proc/{kid}/cwd"), comm))
+                    candidates.append((os.readlink(f"/proc/{kid}/cwd"), comm, kid))
                 except OSError:
                     pass
                 continue
             queue.append((kid, depth + 1))
 
-    distinct = {cwd for cwd, _ in candidates}
+    distinct = {cwd for cwd, _, _ in candidates}
     if len(distinct) == 1:
         return candidates[0][0], f"shell: {candidates[0][1]}"
     if len(distinct) > 1:
-        if allow_title and title:
-            matches = {cwd for cwd in distinct if _title_names_cwd(title, cwd)}
-            if len(matches) == 1:
-                return matches.pop(), "live shell directory matched by Ghostty title"
+        surfaces = set(ghostty_surfaces.surfaces_of_window(address)) if address else set()
+        if surfaces:
+            mine = {cwd for cwd, _, kid in candidates
+                    if ghostty_surfaces.surface_of(kid) in surfaces}
+            if len(mine) == 1:
+                return mine.pop(), "shell of this window's Ghostty surface"
+            if len(mine) > 1:
+                return None, (f"{len(mine)} terminals in this window, "
+                              f"in different directories")
         return None, (f"{len(distinct)} shells under this terminal; "
                       f"cannot tell which one is this window")
     if saw_mux:
@@ -978,8 +959,7 @@ def resolve(window: dict, index: dict[str, dict] | None = None) -> dict:
     wants_tmux = klass in TRAILING_ARGV_TERMINALS or resolved_bin in TRAILING_ARGV_TERMINALS
 
     if (cwd_flag or wants_tmux) and pid:
-        allow_title = resolved_bin == "ghostty"
-        cwd, why = child_cwd(pid, window.get("title", ""), allow_title=allow_title)
+        cwd, why = child_cwd(pid, window.get("address", ""))
         result["cwd_note"] = why
         if cwd and cwd_flag:
             result["cwd"] = cwd
