@@ -4,6 +4,10 @@ User-visible changes to OmaSession are recorded here. Marketplace verification
 is a separate process tied to the exact repository commit in its verification
 request.
 
+## Unreleased
+
+- Ghostty windows that share one process come back in their own folders. Ghostty serves every window from one process, so OmaSession could not tell which shell belonged to which window and brought them all back in the home folder. A save now asks Ghostty: each terminal has an ID, and Ghostty's `present-surface` action makes Hyprland report the window that holds it. Hyprland's `focus_on_activate` is turned off while it asks, so no window takes focus. The answer is kept per window, so each terminal is asked about once. Nothing is read from the window title, which a program in the terminal can set to anything. The automatic save never asks about a tab or a split, because asking selects the tab or moves the focus to the split: it asks only when each new window holds a single new shell, and one new window with one new shell needs no question at all. `OMASESSION_GHOSTTY_SURFACES=all omasession save` asks about tabs and splits too, on request.
+
 ## 0.6.3 — 2026-11-26
 
 - Chrome windows come back with their tabs more often after a reboot from the menu. Omarchy closes the windows one by one at shutdown, and Chrome can leave a record for a tab that has no window between those closes. The repair that undoes the closes took that record for activity after the shutdown and stopped early, so only the last windows were reopened. It now ignores the record. On a saved session where the repair used to bring back two of five windows, it now brings back all five.
