@@ -227,11 +227,14 @@ fi
 # which shell is in which window. Ghostty can: lib/ghostty_surfaces.py asks it
 # about each terminal it has not placed yet and caches the answer by window
 # address, where capture.py and annotate.py below read it. A desktop that has
-# not changed costs no question. If this fails, those windows only lose their
-# directory, as before; the save goes on.
+# not changed costs no question, and no question is asked that could switch a
+# tab or a split's focus: =all asks about those too, on request. If this
+# fails, those windows only lose their directory, as before; the save goes on.
 if [[ "${OMASESSION_GHOSTTY_SURFACES:-true}" != "false" ]]; then
+    surface_args=(update)
+    [[ "${OMASESSION_GHOSTTY_SURFACES:-}" == "all" ]] && surface_args+=(--all)
     OMASESSION_STATE_DIR="$STATE_DIR" timeout --kill-after=5 20 \
-        python3 "${BASH_SOURCE[0]%/*}/ghostty_surfaces.py" update <<<"$clients" >/dev/null \
+        python3 "${BASH_SOURCE[0]%/*}/ghostty_surfaces.py" "${surface_args[@]}" <<<"$clients" >/dev/null \
         || err "could not ask Ghostty which window each terminal is in -- their directories may be missing"
 fi
 export OMASESSION_STATE_DIR="$STATE_DIR"

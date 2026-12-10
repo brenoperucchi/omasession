@@ -19,6 +19,24 @@ The answer is cached by window address. An address and a surface ID both last
 as long as their window, so each surface is asked about once, when it first
 shows up; the directory itself is always read fresh from the shell.
 
+Asking is not free when a window holds more than one surface. present-surface
+brings the surface forward inside its window: a shell in a background tab
+becomes the selected tab, and a shell in a split takes the keyboard focus from
+the split being typed in. The snapshot timer saves every 30 seconds, so that
+would happen to anyone who opens a tab, at a moment they did not choose. So the
+timer asks only when no answer can do that: when the new shells and the windows
+without one are equally many, every such window holds exactly one shell, and
+presenting a window's only shell changes nothing in it. Exactly one of each
+needs no question at all. New shells that appear while every window already has
+one are tabs or splits of those windows (or the quick terminal): they are kept
+aside as extras and never asked about by the timer. Anything else is left
+alone. OMASESSION_GHOSTTY_SURFACES=all asks about every unplaced shell on
+request, tabs included, for when that switch is acceptable.
+
+A shell younger than SETTLE seconds may belong to a window Hyprland has not
+mapped yet, so while one exists the timer decides nothing and waits for the
+next save.
+
 Measured 2026-12-10 on Ghostty 1.4.0 and Hyprland 0.57.2: three windows of one
 Ghostty process, all titled by the program running in them, each mapped to
 its own surface, with the focused window unchanged throughout. With
@@ -27,6 +45,7 @@ and not on others, so it is switched off for the few hundred milliseconds the
 questions take and restored after.
 
     ghostty_surfaces.py update   < hyprctl clients -j   (session-save.sh)
+    ghostty_surfaces.py update --all                     (tabs and splits too)
     ghostty_surfaces.py show                             (the cached map)
 """
 
@@ -52,6 +71,10 @@ ENV_KEY = b"GHOSTTY_SURFACE_ID="
 # How long to wait for the urgent event of one surface. It arrived in 10-20 ms
 # on the machine above; only a surface in the focused window waits it out.
 ANSWER_TIMEOUT = 0.5
+# Seconds a shell must have run before the timer counts it. Ghostty starts the
+# shell as it builds the window, and Hyprland lists the window once it maps,
+# a moment later; a shell counted in between would look like a tab.
+SETTLE = 2.0
 
 
 def state_dir() -> Path:
@@ -90,6 +113,21 @@ def surface_of(pid) -> str | None:
     return None
 
 
+def shell_age(pid) -> float | None:
+    """Seconds since a process started, or None when /proc cannot say."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        uptime = float(Path("/proc/uptime").read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+    try:
+        # Field 22, counted after the command name, which may hold spaces.
+        start = int(stat.rpartition(")")[2].split()[19])
+    except (ValueError, IndexError):
+        return None
+    return uptime - start / os.sysconf("SC_CLK_TCK")
+
+
 def live_surfaces(pid: int) -> dict[str, str]:
     """Every surface of one Ghostty process: {surface ID: its top process}.
 
@@ -118,6 +156,12 @@ def live_surfaces(pid: int) -> dict[str, str]:
 
 def load(directory: Path | None = None) -> dict[str, list[str]]:
     """{window address: [surface IDs]} as last written, or {}."""
+    return load_state(directory)[0]
+
+
+def load_state(directory: Path | None = None) -> tuple[dict[str, list[str]], list[str]]:
+    """The cached windows, and the extras: surfaces known to sit in a window
+    that already had one (a tab or a split), window unknown."""
     directory = directory or state_dir()
     try:
         fd = safe_fs.open_dir_chain(str(directory), create=False)
@@ -132,19 +176,26 @@ def load(directory: Path | None = None) -> dict[str, list[str]]:
     try:
         doc = json.loads(raw or b"{}")
     except ValueError:
-        return {}
-    windows = doc.get("windows") if isinstance(doc, dict) else None
-    if not isinstance(windows, dict):
-        return {}
-    return {str(a): [str(s) for s in sids] for a, sids in windows.items()
-            if isinstance(sids, list)}
+        return {}, []
+    if not isinstance(doc, dict):
+        return {}, []
+    windows = doc.get("windows")
+    extras = doc.get("extras")
+    windows = {str(a): [str(s) for s in sids] for a, sids in windows.items()
+               if isinstance(sids, list)} if isinstance(windows, dict) else {}
+    extras = [str(s) for s in extras] if isinstance(extras, list) else []
+    return windows, extras
 
 
-def store(windows: dict[str, list[str]], directory: Path | None = None) -> None:
+def store(windows: dict[str, list[str]], directory: Path | None = None,
+          extras: list[str] | None = None) -> None:
     directory = directory or state_dir()
     fd = safe_fs.open_dir_chain(str(directory), create=True)
     try:
-        body = json.dumps({"windows": windows}, indent=2, sort_keys=True) + "\n"
+        doc = {"windows": windows}
+        if extras:
+            doc["extras"] = sorted(extras)
+        body = json.dumps(doc, indent=2, sort_keys=True) + "\n"
         safe_fs.write_bytes(fd, CACHE_NAME, body.encode())
     finally:
         os.close(fd)
@@ -304,13 +355,16 @@ def assign(answers: dict[str, str | None], active: str | None) -> dict[str, list
 def update(clients: list[dict], directory: Path | None = None,
            owner=bus_owner_pid, live=live_surfaces, connect=event_socket,
            present_fn=present, get_option=focus_on_activate,
-           set_option=set_focus_on_activate, active_window=None) -> dict[str, list[str]]:
+           set_option=set_focus_on_activate, active_window=None,
+           age=shell_age, everything: bool = False) -> dict[str, list[str]]:
     """Refresh the cached map for the Ghostty windows on screen and return it.
 
-    Only surfaces the cache does not already place are asked about, so a
-    desktop that has not changed costs two /proc walks and no D-Bus call.
+    Only surfaces the cache does not already place are considered, so a
+    desktop that has not changed costs two /proc walks and no D-Bus call. With
+    everything false (the timer) a question is asked only when it cannot
+    switch a tab or move focus between splits; see the module docstring.
     """
-    cached = load(directory)
+    cached, cached_extras = load_state(directory)
     pid = owner()
     ghostty = [c for c in clients
                if c.get("class") in GHOSTTY_CLASSES and c.get("mapped", True)]
@@ -319,7 +373,7 @@ def update(clients: list[dict], directory: Path | None = None,
     mine = {c["address"] for c in ghostty if int(c.get("pid") or 0) == pid}
     surfaces = live(pid)
     if not mine or not surfaces:
-        if cached:
+        if cached or cached_extras:
             store({}, directory)
         return {}
 
@@ -327,34 +381,75 @@ def update(clients: list[dict], directory: Path | None = None,
             for address, sids in cached.items() if address in mine}
     kept = {address: sids for address, sids in kept.items() if sids}
     placed = {s for sids in kept.values() for s in sids}
-    unknown = sorted(s for s in surfaces if s not in placed)
+    extras = {s for s in cached_extras if s in surfaces and s not in placed}
+    fresh = sorted(s for s in surfaces if s not in placed and s not in extras)
+    open_windows = sorted(a for a in mine if a not in kept)
 
-    if unknown and len(mine) > 1:
-        active = active_window() if active_window else _active_address()
-        sock = connect()
-        original = get_option() if sock else None
-        if sock and original is not None:
-            try:
-                if not original or set_option(False):
-                    answers = ask(unknown, mine, Events(sock), present_fn)
-                    # Silence means "in the focused window" only while that
-                    # window has no surface placed yet. Once it has one, a
-                    # silent surface may be one without a window of its own
-                    # (the quick terminal), so it is left unplaced.
-                    focused = active if active in mine and active not in kept else None
-                    for address, sids in assign(answers, focused).items():
-                        kept.setdefault(address, []).extend(sids)
-            finally:
-                if original:
-                    set_option(True)
-                sock.close()
-    elif unknown and len(mine) == 1:
+    def settled(sid: str) -> bool:
+        seconds = age(surfaces[sid])
+        return seconds is None or seconds >= SETTLE
+
+    if len(mine) == 1:
         # One window: every surface of this process is in it, no question needed.
-        kept.setdefault(next(iter(mine)), []).extend(unknown)
+        only = next(iter(mine))
+        kept.setdefault(only, []).extend(sorted(set(fresh) | extras))
+        extras = set()
+    elif everything:
+        asked = sorted(set(fresh) | extras)
+        if asked:
+            placed_now = _ask_and_place(asked, mine, kept, connect, present_fn,
+                                        get_option, set_option, active_window)
+            extras = (extras | set(fresh)) - placed_now
+    elif fresh and all(settled(s) for s in fresh):
+        orphans = [a for a in open_windows if a in cached]
+        if not open_windows:
+            # Every window already has a shell: these are tabs or splits.
+            extras |= set(fresh)
+        elif len(fresh) == len(open_windows) and not (orphans and extras):
+            # Each open window holds exactly one shell, so presenting it
+            # changes nothing inside the window.
+            if len(fresh) == 1:
+                kept[open_windows[0]] = list(fresh)
+            else:
+                _ask_and_place(fresh, set(open_windows), kept, connect, present_fn,
+                               get_option, set_option, active_window)
+        # Otherwise some window holds several new shells, or a window that
+        # lost its last placed shell may hold an extra: asking could switch a
+        # tab, so the timer leaves it for OMASESSION_GHOSTTY_SURFACES=all.
 
-    if kept != cached:
-        store(kept, directory)
+    if kept != cached or extras != set(cached_extras):
+        store(kept, directory, sorted(extras))
     return kept
+
+
+def _ask_and_place(sids: list[str], wanted: set[str], kept: dict[str, list[str]],
+                   connect, present_fn, get_option, set_option, active_window) -> set[str]:
+    """Ask Ghostty where each surface is, add the answers to kept, and return
+    the surfaces placed. focus_on_activate is off for the questions."""
+    placed: set[str] = set()
+    active = active_window() if active_window else _active_address()
+    sock = connect()
+    original = get_option() if sock else None
+    if not sock or original is None:
+        if sock:
+            sock.close()
+        return placed
+    try:
+        if not original or set_option(False):
+            answers = ask(sids, wanted, Events(sock), present_fn)
+            # Silence means "in the focused window" only while that window
+            # has no surface placed yet. Once it has one, a silent surface may
+            # be one without a window of its own (the quick terminal), so it
+            # is left unplaced.
+            focused = active if active in wanted and active not in kept else None
+            for address, got in assign(answers, focused).items():
+                kept.setdefault(address, []).extend(got)
+                placed.update(got)
+    finally:
+        if original:
+            set_option(True)
+        sock.close()
+    return placed
 
 
 def _active_address() -> str | None:
@@ -367,20 +462,21 @@ def _active_address() -> str | None:
 def main(argv: list[str]) -> int:
     command = argv[1] if len(argv) > 1 else ""
     if command == "update":
+        everything = "--all" in argv[2:]
         raw = sys.stdin.read() if not sys.stdin.isatty() else ""
         try:
             clients = json.loads(raw) if raw.strip() else json.loads(_hyprctl("clients", "-j") or "[]")
         except ValueError:
             print("ghostty-surfaces: cannot parse the client list", file=sys.stderr)
             return 1
-        windows = update(clients)
+        windows = update(clients, everything=everything)
         print(f"ghostty-surfaces: {sum(len(s) for s in windows.values())} surface(s) "
               f"in {len(windows)} window(s)")
         return 0
     if command == "show":
         print(json.dumps(load(), indent=2, sort_keys=True))
         return 0
-    print("usage: ghostty_surfaces.py update|show", file=sys.stderr)
+    print("usage: ghostty_surfaces.py update [--all] | show", file=sys.stderr)
     return 2
 
 
