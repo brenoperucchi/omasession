@@ -210,12 +210,11 @@ if [[ "$NAME" == "last" && "${OMASESSION_BROWSER_REPAIR:-true}" != "false" ]]; t
     fi
 fi
 
-# Temporary windows that relaunch to nothing useful: omasnap's screenshot
-# preview and a nested Hyprland's window (aquamarine). Filtered out of the one
-# reading that the guard, the capture and the titles all use, so they still
-# agree on what is on screen.
+# Exclude temporary windows before the guard, capture and title sidecar share
+# this client list. Omarchy's menu terminal is temporary too: opening it again
+# would rerun its command.
 if ! clients="$(jq '
-        ["omasnap", "aquamarine"] as $temporary
+        ["omasnap", "aquamarine", "org.omarchy.terminal"] as $temporary
         | map(select(((.class // "") as $c | $temporary | index([$c])) == null
                      and ((.initialClass // "") as $c | $temporary | index([$c])) == null))
         ' <<<"$clients")"; then

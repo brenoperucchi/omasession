@@ -44,6 +44,7 @@ from safe_fs import read_capped_path  # noqa: E402
 from tiled_layout import restore_tiled  # noqa: E402
 
 SESSION = Path.home() / ".local/share/omasession/sessions/last.toml"
+OMARCHY_MENU_TERMINAL = "org.omarchy.terminal"
 WINDOW_TIMEOUT = 15.0
 BROWSER_TIMEOUT = 40.0
 BROWSER_QUIET = 10.0    # allow slower profiles to finish native session restore
@@ -1234,6 +1235,18 @@ def main() -> int:
     if not windows:
         print("nothing to restore", file=sys.stderr)
         return 1
+
+    # Older snapshots can still contain the command from an Omarchy menu
+    # terminal. Drop the window before app selection and layout planning.
+    saved_count = len(windows)
+    windows = [w for w in windows if w.get("app_id") != OMARCHY_MENU_TERMINAL]
+    titles = [t for t in titles if t.get("class") != OMARCHY_MENU_TERMINAL]
+    skipped = saved_count - len(windows)
+    if skipped:
+        print(f"skipping {skipped} temporary Omarchy menu terminal window(s)")
+        if not windows and not app_filter:
+            print("nothing to restore")
+            return 0
 
     all_windows = list(windows)
     policy_skipped = False

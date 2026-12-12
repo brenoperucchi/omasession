@@ -47,6 +47,57 @@ class ReplayCases(unittest.TestCase):
             self.assertEqual(replay.mapped(), [placed])
 
 
+class OmarchyTerminalRestoreCases(unittest.TestCase):
+    def setUp(self) -> None:
+        temp_dir = self.enterContext(tempfile.TemporaryDirectory())
+        self.session = Path(temp_dir) / "last.toml"
+        self.temporary_window = """
+[[window]]
+app_id = "org.omarchy.terminal"
+workspace = "1"
+launch_cmd = "foot --app-id=org.omarchy.terminal -- echo menu-command"
+"""
+        self.restore = self.enterContext(patch.object(replay, "restore", return_value=True))
+        self.release_parked = self.enterContext(patch.object(replay, "release_parked", return_value=False))
+        self.restore_tiled = self.enterContext(patch.object(replay, "restore_tiled"))
+        self.restore_tiled.return_value.failed = False
+        self.enterContext(patch.object(replay, "reserve_existing"))
+        self.enterContext(patch.object(replay, "restore_order_enabled", return_value=False))
+        self.enterContext(patch.object(replay, "mapped", return_value=[]))
+        self.enterContext(patch.object(replay.restore_log, "context_lines", return_value=[]))
+
+    def run_replay(self, *args: str) -> int:
+        with patch.object(sys, "argv", ["replay.py", *args, str(self.session)]), \
+             contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return replay.main()
+
+    def test_restores_normal_terminal_from_snapshot_with_menu_terminal(self) -> None:
+        self.session.write_text(self.temporary_window + """
+[[window]]
+app_id = "foot"
+workspace = "1"
+launch_cmd = "foot"
+""")
+        self.assertEqual(self.run_replay(), 0)
+
+        normal = {"app_id": "foot", "workspace": "1", "launch_cmd": "foot"}
+        self.restore.assert_called_once_with(normal, set(), 1, 1, [])
+        self.assertEqual(self.restore_tiled.call_args.args[0], [normal])
+
+    def test_snapshot_with_only_menu_terminal_has_nothing_to_restore(self) -> None:
+        self.session.write_text(self.temporary_window)
+        self.assertEqual(self.run_replay(), 0)
+
+        self.release_parked.assert_not_called()
+        self.restore.assert_not_called()
+
+    def test_app_filter_cannot_restore_a_menu_terminal(self) -> None:
+        self.session.write_text(self.temporary_window)
+        self.assertEqual(self.run_replay("--app", "org.omarchy.terminal"), 1)
+
+        self.restore.assert_not_called()
+
+
 class RepairBrowserSession(unittest.TestCase):
     """The session repair of docs/plans/008 never costs the rest of the restore."""
 
