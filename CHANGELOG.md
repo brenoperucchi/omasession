@@ -8,6 +8,8 @@ request.
 
 - Omarchy's floating menu terminals are skipped on save and restore, including in older snapshots. An update or installer left open at shutdown no longer runs again during session restore. Thanks to [Pier Carlo Cadoppi](https://github.com/cad0p) for the report. [Issue #22](https://github.com/brenoperucchi/omasession/issues/22)
 
+- Set `windowTimeoutSec` to give slow apps more time to open a window. The default is 15 seconds, and values from 5 to 120 are accepted. Thanks to [Rima Sayan](https://github.com/rima-sayan). [PR #15](https://github.com/brenoperucchi/omasession/pull/15)
+
 ## 0.6.5 (2026-12-10)
 
 - When Zed and other apps reopen their own windows on startup, OmaSession matches those windows by title and returns them to their saved workspaces. This keeps a second Zed launch from opening an empty project window. After the first window appears, OmaSession waits up to 15 seconds for the rest. It moves on once the expected windows are open or three seconds pass without a new window. Thanks to [Pier Carlo Cadoppi](https://github.com/cad0p) for the fix and the reboot test. [PR #21](https://github.com/brenoperucchi/omasession/pull/21)
