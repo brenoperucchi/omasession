@@ -10,6 +10,8 @@ request.
 
 - Set `windowTimeoutSec` to give slow apps more time to open a window. The default is 15 seconds, and values from 5 to 120 are accepted. Thanks to [Rima Sayan](https://github.com/rima-sayan). [PR #15](https://github.com/brenoperucchi/omasession/pull/15)
 
+- Helium now uses its native session restore for windows and tabs. Thanks to [Pier Carlo Cadoppi](https://github.com/cad0p). [PR #17](https://github.com/brenoperucchi/omasession/pull/17)
+
 ## 0.6.5 (2026-12-10)
 
 - When Zed and other apps reopen their own windows on startup, OmaSession matches those windows by title and returns them to their saved workspaces. This keeps a second Zed launch from opening an empty project window. After the first window appears, OmaSession waits up to 15 seconds for the rest. It moves on once the expected windows are open or three seconds pass without a new window. Thanks to [Pier Carlo Cadoppi](https://github.com/cad0p) for the fix and the reboot test. [PR #21](https://github.com/brenoperucchi/omasession/pull/21)
