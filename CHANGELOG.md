@@ -4,13 +4,15 @@ User-visible changes to OmaSession are recorded here. Marketplace verification
 is a separate process tied to the exact repository commit in its verification
 request.
 
-## Unreleased
+## 0.6.6 (2026-12-13)
 
-- Omarchy's floating menu terminals are skipped on save and restore, including in older snapshots. An update or installer left open at shutdown no longer runs again during session restore. Thanks to [Pier Carlo Cadoppi](https://github.com/cad0p) for the report. [Issue #22](https://github.com/brenoperucchi/omasession/issues/22)
+- Omarchy's floating menu terminals are skipped on save and restore, including in older snapshots. An update or installer left open at shutdown no longer runs again during session restore. Thanks to [Pier Carlo Cadoppi](https://github.com/cad0p) for the report. [Issue #22](https://github.com/brenoperucchi/omasession/issues/22) · [PR #23](https://github.com/brenoperucchi/omasession/pull/23)
 
 - Set `windowTimeoutSec` to give slow apps more time to open a window. The default is 15 seconds, and values from 5 to 120 are accepted. Thanks to [Rima Sayan](https://github.com/rima-sayan). [PR #15](https://github.com/brenoperucchi/omasession/pull/15)
 
-- Helium now uses its native session restore for windows and tabs. Thanks to [Pier Carlo Cadoppi](https://github.com/cad0p). [PR #17](https://github.com/brenoperucchi/omasession/pull/17)
+- Helium now uses its native session restore for windows and tabs. When OmaSession cannot verify the default profile, it asks Helium to restore once and leaves its profile files alone. Thanks to [Pier Carlo Cadoppi](https://github.com/cad0p). [PR #17](https://github.com/brenoperucchi/omasession/pull/17)
+
+- A manual save can recover directories from multiple Ghostty windows that share a process. The lookup can move focus or select a tab, so scheduled snapshots skip it. Thanks to [Pier Carlo Cadoppi](https://github.com/cad0p). [PR #19](https://github.com/brenoperucchi/omasession/pull/19)
 
 ## 0.6.5 (2026-12-10)
 

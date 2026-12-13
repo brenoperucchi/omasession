@@ -1,24 +1,15 @@
 #!/usr/bin/env python3
-"""Ghostty single-instance: which window each shell is in, asked of Ghostty.
-
-Every Ghostty window opened from the launcher can share one GTK process, so
-child_cwd() sees several shells under one pid. The 2026-12-09 reboot on an
-Asahi laptop lost all four terminal folders this way. Reading the folder out
-of the window title only works for titles that happen to name it, and a
-program in the terminal can set the title to anything. lib/ghostty_surfaces.py
-asks Ghostty instead, by the GHOSTTY_SURFACE_ID each shell was started with.
-
-Asking brings the shell forward in its window, which selects a background tab
-or moves the focus to a split. The snapshot timer runs every 30 seconds, so it
-must never ask about a shell that shares its window: the Tabs cases below.
-"""
+"""Ghostty's manual surface probe and per-save directory lookup."""
 
 from __future__ import annotations
 
+import io
+import json
+import signal
 import socket
 import sys
-import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -34,272 +25,156 @@ def client(address: str, pid: int = 10, klass: str = GHOSTTY) -> dict:
     return {"address": address, "pid": pid, "class": klass, "mapped": True}
 
 
-class FakeGhostty:
-    """present-surface answered the way Hyprland does: an urgent event for the
-    surface's window, nothing for the focused one."""
-
-    def __init__(self, windows: dict[str, str], focused: str):
-        self.windows = windows          # surface ID -> window address
-        self.focused = focused
-        self.asked: list[str] = []
-        self.option = True
-        self.option_calls: list[bool] = []
+class ProbeCases(unittest.TestCase):
+    def setUp(self):
         self.ours, self.theirs = socket.socketpair()
-
-    def present(self, sid: str) -> bool:
-        self.asked.append(sid)
-        address = self.windows.get(sid)
-        if address and address != self.focused:
-            self.theirs.sendall(f"urgent>>{address.removeprefix('0x')}\n".encode())
-        return True
-
-    def get_option(self):
-        return self.option
-
-    def set_option(self, value: bool) -> bool:
-        self.option_calls.append(value)
-        self.option = value
-        return True
-
-    def update(self, clients, directory, surfaces, age=60.0, everything=False):
-        ages = age if isinstance(age, dict) else {}
-        return G.update(clients, directory,
-                        owner=lambda: 10, live=lambda pid: surfaces,
-                        connect=lambda: self.ours, present_fn=self.present,
-                        get_option=self.get_option, set_option=self.set_option,
-                        active_window=lambda: self.focused,
-                        age=lambda pid: ages.get(pid, 60.0 if ages else age),
-                        everything=everything)
-
-    def close(self):
-        self.ours.close()
-        self.theirs.close()
-
-
-class Mapping(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.dir = Path(self.tmp.name)
-        self.surfaces = {"0xa1": "101", "0xb2": "102", "0xc3": "103"}
+        self.addCleanup(self.ours.close)
+        self.addCleanup(self.theirs.close)
+        self.active = "0xddd"
         self.clients = [client("0xaaa"), client("0xbbb"), client("0xccc")]
+        self.surfaces = {"0xa1", "0xb2", "0xc3"}
+        self.enterContext(patch.object(G, "bus_owner", return_value=(":1.7", 10)))
+        self.enterContext(patch.object(G, "live_surfaces", side_effect=lambda _: self.surfaces))
+        self.enterContext(patch.object(G, "event_socket", return_value=self.ours))
+        self.enterContext(patch.object(G, "active_window", side_effect=lambda: self.active))
+        self.focus = self.enterContext(patch.object(G, "focus_window", side_effect=self.focus_window))
+        self.present = self.enterContext(patch.object(G, "present"))
+        self.enterContext(patch.object(G, "ANSWER_TIMEOUT", 0.025))
 
-    def tearDown(self):
-        self.tmp.cleanup()
+    def focus_window(self, address):
+        self.active = address
+        self.theirs.sendall(f"activewindowv2>>{address[2:]}\n".encode())
+        return True
 
-    def test_each_window_gets_its_own_surface_and_focus_is_left_alone(self):
-        ghostty = FakeGhostty({"0xa1": "0xaaa", "0xb2": "0xbbb", "0xc3": "0xccc"}, "0xbbb")
-        got = ghostty.update(self.clients, self.dir, self.surfaces)
-        self.assertEqual(got, {"0xaaa": ["0xa1"], "0xbbb": ["0xb2"], "0xccc": ["0xc3"]})
-        # focus_on_activate is switched off for the questions and back on after.
-        self.assertEqual(ghostty.option_calls, [False, True])
-        self.assertTrue(ghostty.option)
-        self.assertEqual(G.load(self.dir), got)
+    def test_accepts_positive_focus_and_urgency_events_and_restores_focus(self):
+        def present(_name, sid):
+            if sid == "0xa1":
+                self.focus_window("0xaaa")
+            elif sid == "0xb2":
+                self.theirs.sendall(b"urgent>>0xbbb\n")
+            else:
+                self.focus_window("0xccc")
+            return True
 
-    def test_a_known_desktop_asks_nothing(self):
-        ghostty = FakeGhostty({"0xa1": "0xaaa", "0xb2": "0xbbb", "0xc3": "0xccc"}, "0xaaa")
-        ghostty.update(self.clients, self.dir, self.surfaces)
-        again = FakeGhostty({}, "0xaaa")
-        got = again.update(self.clients, self.dir, self.surfaces)
-        self.assertEqual(again.asked, [])
-        self.assertEqual(again.option_calls, [])
-        self.assertEqual(got["0xccc"], ["0xc3"])
+        self.present.side_effect = present
+        self.assertEqual(G.map_surfaces(self.clients),
+                         {"0xaaa": ["0xa1"], "0xbbb": ["0xb2"], "0xccc": ["0xc3"]})
+        self.focus.assert_called_once_with("0xddd")
+        self.assertTrue(all(call.args[0] == ":1.7" for call in self.present.call_args_list))
 
-    def test_one_new_window_with_one_new_shell_needs_no_question(self):
-        ghostty = FakeGhostty({"0xa1": "0xaaa", "0xb2": "0xbbb"}, "0xaaa")
-        ghostty.update(self.clients[:2], self.dir, {"0xa1": "101", "0xb2": "102"})
-        later = FakeGhostty({"0xc3": "0xccc"}, "0xaaa")
-        got = later.update(self.clients, self.dir, self.surfaces)
-        self.assertEqual(later.asked, [])
-        self.assertEqual(got["0xccc"], ["0xc3"])
+    def test_failed_dbus_call_never_assigns_a_surface_to_the_focused_window(self):
+        self.active = "0xaaa"
+        self.present.return_value = False
 
-    def test_only_the_new_surfaces_are_asked_about(self):
-        FakeGhostty({"0xa1": "0xaaa", "0xd4": "0xddd"}, "0xaaa").update(
-            self.clients[:1] + [client("0xddd")], self.dir, {"0xa1": "101", "0xd4": "104"})
-        later = FakeGhostty({"0xb2": "0xbbb", "0xc3": "0xccc"}, "0xaaa")
-        later.update(self.clients + [client("0xddd")], self.dir,
-                     dict(self.surfaces, **{"0xd4": "104"}))
-        self.assertEqual(later.asked, ["0xb2", "0xc3"])
+        self.assertEqual(G.map_surfaces(self.clients), {})
+        self.present.assert_called_once_with(":1.7", "0xa1")
+        self.focus.assert_not_called()
 
-    def test_closed_windows_and_shells_leave_the_cache(self):
-        FakeGhostty({"0xa1": "0xaaa", "0xb2": "0xbbb", "0xc3": "0xccc"}, "0xaaa").update(
-            self.clients, self.dir, self.surfaces)
-        got = FakeGhostty({}, "0xaaa").update(
-            self.clients[:2], self.dir, {"0xa1": "101", "0xb2": "102"})
-        self.assertEqual(got, {"0xaaa": ["0xa1"], "0xbbb": ["0xb2"]})
-        self.assertEqual(G.load(self.dir), got)
+    def test_dbus_ack_without_an_event_does_not_map_the_surface(self):
+        self.active = "0xaaa"
+        self.present.return_value = True
 
-    def test_a_silent_surface_stays_unplaced_when_the_focused_window_has_one(self):
-        FakeGhostty({"0xa1": "0xaaa", "0xb2": "0xbbb"}, "0xaaa").update(
-            self.clients[:2], self.dir, {"0xa1": "101", "0xb2": "102"})
-        # 0xd4 has no window (a quick terminal): nobody answers for it.
-        ghostty = FakeGhostty({}, "0xaaa")
-        got = ghostty.update(self.clients[:2], self.dir,
-                             {"0xa1": "101", "0xb2": "102", "0xd4": "104"},
-                             everything=True)
-        self.assertEqual(ghostty.asked, ["0xd4"])
-        self.assertEqual(got, {"0xaaa": ["0xa1"], "0xbbb": ["0xb2"]})
+        self.assertEqual(G.map_surfaces(self.clients), {})
+        self.assertEqual([call.args[1] for call in self.present.call_args_list], ["0xa1", "0xa1"])
+        self.assertEqual([call.args[0] for call in self.focus.call_args_list], ["0xbbb", "0xaaa"])
 
-    def test_a_focused_window_of_another_program_places_no_silence(self):
-        ghostty = FakeGhostty({"0xa1": "0xaaa", "0xb2": "0xbbb", "0xc3": "0xccc"}, "0xfff")
-        ghostty.windows["0xc3"] = None
-        got = ghostty.update(self.clients, self.dir, self.surfaces)
-        self.assertNotIn("0xc3", [s for sids in got.values() for s in sids])
+    def test_silent_focused_surface_is_mapped_only_after_a_positive_retry(self):
+        self.active = "0xaaa"
+        self.surfaces = {"0xa1"}
 
-    def test_one_window_needs_no_question(self):
-        ghostty = FakeGhostty({}, "0xaaa")
-        got = ghostty.update(self.clients[:1], self.dir, {"0xa1": "101", "0xb2": "102"})
-        self.assertEqual(ghostty.asked, [])
-        self.assertEqual(got, {"0xaaa": ["0xa1", "0xb2"]})
+        def present(_name, _sid):
+            if self.active != "0xaaa":
+                self.focus_window("0xaaa")
+            return True
 
-    def test_an_unreadable_option_means_no_question_and_no_change(self):
-        ghostty = FakeGhostty({"0xa1": "0xaaa"}, "0xaaa")
-        ghostty.option = None
-        ghostty.update(self.clients, self.dir, self.surfaces)
-        self.assertEqual(ghostty.asked, [])
-        self.assertEqual(ghostty.option_calls, [])
+        self.present.side_effect = present
+        self.assertEqual(G.map_surfaces(self.clients), {"0xaaa": ["0xa1"]})
+        self.focus.assert_called_once_with("0xbbb")
 
-    def test_the_option_comes_back_even_when_asking_fails(self):
-        ghostty = FakeGhostty({}, "0xaaa")
-        def broken(sid):
-            raise RuntimeError("D-Bus went away")
-        with self.assertRaises(RuntimeError):
-            G.update(self.clients, self.dir, owner=lambda: 10,
-                     live=lambda pid: self.surfaces, connect=lambda: ghostty.ours,
-                     present_fn=broken, get_option=ghostty.get_option,
-                     set_option=ghostty.set_option, active_window=lambda: "0xaaa")
-        self.assertEqual(ghostty.option_calls, [False, True])
+    def test_conflicting_events_do_not_map_the_surface(self):
+        def present(_name, _sid):
+            self.theirs.sendall(b"activewindowv2>>aaa\nurgent>>0xbbb\n")
+            return True
 
-    def test_windows_of_another_ghostty_process_are_left_out(self):
-        ghostty = FakeGhostty({"0xa1": "0xaaa"}, "0xaaa")
-        got = ghostty.update([client("0xaaa", pid=99), client("0xbbb", pid=99)],
-                             self.dir, self.surfaces)
-        self.assertEqual(got, {})
-        self.assertEqual(ghostty.asked, [])
+        self.present.side_effect = present
+        self.assertEqual(G.map_surfaces(self.clients), {})
+        self.present.assert_called_once()
 
+    def test_window_of_a_different_process_is_not_assigned(self):
+        self.clients = [client("0xaaa"), client("0xbbb", pid=99)]
 
-class Tabs(unittest.TestCase):
-    """A tab or a split shares its window with another shell. The timer never
-    asks about one; OMASESSION_GHOSTTY_SURFACES=all does, on request."""
+        def present(_name, _sid):
+            self.theirs.sendall(b"urgent>>bbb\n")
+            return True
 
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.dir = Path(self.tmp.name)
-        self.two = [client("0xaaa"), client("0xbbb")]
-        self.ghosts: list[FakeGhostty] = []
-        self.ghost({"0xa1": "0xaaa", "0xb2": "0xbbb"}).update(
-            self.two, self.dir, {"0xa1": "101", "0xb2": "102"})
+        self.present.side_effect = present
+        self.assertEqual(G.map_surfaces(self.clients), {})
+        self.present.assert_called_once()
 
-    def tearDown(self):
-        for ghost in self.ghosts:
-            ghost.close()
-        self.tmp.cleanup()
+    def test_stale_pre_probe_event_is_discarded(self):
+        self.theirs.sendall(b"urgent>>aaa\n")
+        self.present.return_value = True
 
-    def ghost(self, windows, focused="0xaaa"):
-        ghost = FakeGhostty(windows, focused)
-        self.ghosts.append(ghost)
-        return ghost
+        self.assertEqual(G.map_surfaces(self.clients), {})
+        self.present.assert_called_once()
 
-    def test_a_new_tab_is_kept_aside_and_never_asked_about(self):
-        tab = {"0xa1": "101", "0xb2": "102", "0xe5": "105"}
-        for _ in range(2):
-            ghost = self.ghost({"0xe5": "0xbbb"})
-            got = ghost.update(self.two, self.dir, tab)
-            self.assertEqual(ghost.asked, [])
-            self.assertEqual(ghost.option_calls, [])
-        self.assertEqual(got, {"0xaaa": ["0xa1"], "0xbbb": ["0xb2"]})
-        self.assertEqual(G.load_state(self.dir)[1], ["0xe5"])
+    def test_partial_probe_keeps_prior_positive_observations(self):
+        def present(_name, sid):
+            if sid == "0xa1":
+                self.theirs.sendall(b"urgent>>aaa\n")
+            return True
 
-    def test_a_kept_tab_does_not_block_the_next_new_window(self):
-        tab = {"0xa1": "101", "0xb2": "102", "0xe5": "105"}
-        self.ghost({}).update(self.two, self.dir, tab)
-        ghost = self.ghost({"0xc3": "0xccc"})
-        got = ghost.update(self.two + [client("0xccc")], self.dir,
-                           dict(tab, **{"0xc3": "103"}))
-        self.assertEqual(ghost.asked, [])
-        self.assertEqual(got["0xccc"], ["0xc3"])
-        self.assertEqual(G.load_state(self.dir)[1], ["0xe5"])
+        self.present.side_effect = present
+        self.assertEqual(G.map_surfaces(self.clients), {"0xaaa": ["0xa1"]})
+        self.assertEqual([call.args[1] for call in self.present.call_args_list], ["0xa1", "0xb2"])
 
-    def test_two_new_windows_next_to_a_kept_tab_are_asked_about_alone(self):
-        tab = {"0xa1": "101", "0xb2": "102", "0xe5": "105"}
-        self.ghost({}).update(self.two, self.dir, tab)
-        ghost = self.ghost({"0xc3": "0xccc", "0xd4": "0xddd", "0xe5": "0xbbb"})
-        got = ghost.update(self.two + [client("0xccc"), client("0xddd")], self.dir,
-                           dict(tab, **{"0xc3": "103", "0xd4": "104"}))
-        self.assertEqual(ghost.asked, ["0xc3", "0xd4"])
-        self.assertEqual((got["0xccc"], got["0xddd"]), (["0xc3"], ["0xd4"]))
+    def test_sigterm_during_manual_probe_restores_focus(self):
+        def present(_name, _sid):
+            self.focus_window("0xaaa")
+            signal.raise_signal(signal.SIGTERM)
+            self.fail("SIGTERM did not interrupt the probe")
 
-    def test_a_new_window_and_a_new_tab_together_ask_nothing(self):
-        # Two new shells, one new window: one of them is a tab, and asking
-        # about the wrong one would select it.
-        ghost = self.ghost({"0xc3": "0xccc", "0xe5": "0xbbb"})
-        got = ghost.update(self.two + [client("0xccc")], self.dir,
-                           {"0xa1": "101", "0xb2": "102", "0xc3": "103", "0xe5": "105"})
-        self.assertEqual(ghost.asked, [])
-        self.assertNotIn("0xccc", got)
-        self.assertEqual(G.load_state(self.dir)[1], [])
+        self.present.side_effect = present
+        handler = signal.signal(signal.SIGTERM, G._interrupt)
+        try:
+            with self.assertRaises(SystemExit) as stopped:
+                G.map_surfaces(self.clients)
+        finally:
+            signal.signal(signal.SIGTERM, handler)
 
-    def test_a_new_window_with_two_tabs_asks_nothing(self):
-        ghost = self.ghost({"0xc3": "0xccc", "0xc4": "0xccc"})
-        got = ghost.update(self.two + [client("0xccc")], self.dir,
-                           {"0xa1": "101", "0xb2": "102", "0xc3": "103", "0xc4": "104"})
-        self.assertEqual(ghost.asked, [])
-        self.assertNotIn("0xccc", got)
-
-    def test_a_young_shell_waits_for_the_next_save(self):
-        surfaces = {"0xa1": "101", "0xb2": "102", "0xe5": "105"}
-        ghost = self.ghost({})
-        ghost.update(self.two, self.dir, surfaces, age={"105": 0.3})
-        self.assertEqual(G.load_state(self.dir)[1], [])
-        # Its window shows up by the next save, and it is that window's only shell.
-        ghost = self.ghost({})
-        got = ghost.update(self.two + [client("0xeee")], self.dir, surfaces)
-        self.assertEqual(ghost.asked, [])
-        self.assertEqual(got["0xeee"], ["0xe5"])
-
-    def test_a_window_that_lost_its_shell_next_to_a_kept_tab_asks_nothing(self):
-        # 0xbbb's placed shell closed; its kept tab 0xe5 may be what is left,
-        # or 0xe5 may belong to 0xaaa. 0xc3 may be in 0xbbb or in 0xccc.
-        self.ghost({}).update(self.two, self.dir, {"0xa1": "101", "0xb2": "102", "0xe5": "105"})
-        ghost = self.ghost({"0xc3": "0xccc", "0xf6": "0xbbb"})
-        ghost.update(self.two + [client("0xccc")], self.dir,
-                     {"0xa1": "101", "0xe5": "105", "0xc3": "103", "0xf6": "106"})
-        self.assertEqual(ghost.asked, [])
-
-    def test_all_asks_about_tabs_on_request(self):
-        tab = {"0xa1": "101", "0xb2": "102", "0xe5": "105"}
-        self.ghost({}).update(self.two, self.dir, tab)
-        ghost = self.ghost({"0xe5": "0xbbb"})
-        got = ghost.update(self.two, self.dir, tab, everything=True)
-        self.assertEqual(ghost.asked, ["0xe5"])
-        self.assertEqual(got["0xbbb"], ["0xb2", "0xe5"])
-        self.assertEqual(G.load_state(self.dir)[1], [])
-        self.assertEqual(ghost.option_calls, [False, True])
-
-    def test_a_cache_written_before_extras_still_loads(self):
-        G.store({"0xaaa": ["0xa1"]}, self.dir)
-        self.assertEqual(G.load_state(self.dir), ({"0xaaa": ["0xa1"]}, []))
+        self.assertEqual(stopped.exception.code, 128 + signal.SIGTERM)
+        self.focus.assert_called_once_with("0xddd")
 
 
-class ShellAge(unittest.TestCase):
-    def test_this_process_has_an_age(self):
-        seconds = G.shell_age(__import__("os").getpid())
-        self.assertIsNotNone(seconds)
-        self.assertGreaterEqual(seconds, 0)
+class InputCases(unittest.TestCase):
+    def test_map_requires_explicit_action_and_valid_client_json(self):
+        with patch.object(G, "map_surfaces") as probe, redirect_stderr(io.StringIO()):
+            self.assertEqual(G.main(["ghostty_surfaces.py"]), 2)
+            with patch.object(sys, "stdin", io.StringIO('{"address":"0x1"}')):
+                self.assertEqual(G.main(["ghostty_surfaces.py", "map"]), 2)
+        probe.assert_not_called()
 
-    def test_a_missing_process_has_none(self):
-        self.assertIsNone(G.shell_age(2 ** 22 + 12345))
+    def test_map_writes_only_the_current_probe_as_json(self):
+        with patch.object(sys, "stdin", io.StringIO("[]")), redirect_stdout(io.StringIO()) as out, \
+             patch.object(G, "map_surfaces", return_value={"0x1": ["0xa"]}) as probe:
+            self.assertEqual(G.main(["ghostty_surfaces.py", "map"]), 0)
+        probe.assert_called_once_with([])
+        self.assertEqual(json.loads(out.getvalue()), {"0x1": ["0xa"]})
 
+    def test_uses_the_unique_name_for_the_probed_owners_pid(self):
+        with patch.object(G, "_command", side_effect=["(':1.216',)\n", "(uint32 1234,)\n"]) as command:
+            self.assertEqual(G.bus_owner(), (":1.216", 1234))
+        self.assertEqual([call.args[-1] for call in command.call_args_list],
+                         [G.BUS_NAME, ":1.216"])
 
-class EventsCases(unittest.TestCase):
-    def test_urgent_for_a_wanted_window_only(self):
-        a, b = socket.socketpair()
-        b.sendall(b"activewindowv2>>aaa\nurgent>>fff\nurgent>>bbb\n")
-        self.assertEqual(G.Events(a).urgent({"0xbbb"}, 0.2), "0xbbb")
-
-    def test_no_answer_times_out(self):
-        a, _b = socket.socketpair()
-        self.assertIsNone(G.Events(a).urgent({"0xbbb"}, 0.05))
-
+    def test_probe_map_accepts_only_surface_ids(self):
+        with patch.dict("os.environ", {G.MAP_ENV: '{"0xabc":["0xa",6,"unknown"],"0xb":"0xc"}'}):
+            self.assertEqual(G.surfaces_of_window("0xabc"), ["0xa"])
+            self.assertEqual(G.surfaces_of_window("0xb"), [])
+        with patch.dict("os.environ", {G.MAP_ENV: "garbage"}):
+            self.assertEqual(G.surfaces_of_window("0xabc"), [])
+        with patch.dict("os.environ", {G.MAP_ENV: " " * (G.MAX_MAP_BYTES + 1)}):
+            self.assertEqual(G.surfaces_of_window("0xabc"), [])
 
 def fake_tree(shells: dict[str, str], surfaces: dict[str, str]):
     """One terminal pid (10) with one zsh child per entry."""
@@ -321,19 +196,17 @@ class ChildCwd(unittest.TestCase):
               "13": f"{HOME}/.omarchy"}
     SURFACES = {"11": "0xa1", "12": "0xb2", "13": "0xc3"}
 
-    def cwd(self, address: str, cache: dict[str, list[str]]):
-        with tempfile.TemporaryDirectory() as tmp:
-            G.store(cache, Path(tmp))
-            patches = fake_tree(self.SHELLS, self.SURFACES)
-            with patch.dict("os.environ", {"OMASESSION_STATE_DIR": tmp}), \
-                 patches[0], patches[1], patches[2], patches[3]:
-                return resolve.child_cwd(10, address)
+    def cwd(self, address: str, mapping: dict[str, list[str]]):
+        patches = fake_tree(self.SHELLS, self.SURFACES)
+        with patch.dict("os.environ", {G.MAP_ENV: json.dumps(mapping)}), \
+             patches[0], patches[1], patches[2], patches[3]:
+            return resolve.child_cwd(10, address)
 
     def test_the_windows_own_shell(self):
-        cache = {"0xaaa": ["0xa1"], "0xbbb": ["0xb2"], "0xccc": ["0xc3"]}
-        self.assertEqual(self.cwd("0xccc", cache),
+        mapping = {"0xaaa": ["0xa1"], "0xbbb": ["0xb2"], "0xccc": ["0xc3"]}
+        self.assertEqual(self.cwd("0xccc", mapping),
                          (f"{HOME}/.omarchy", "shell of this window's Ghostty surface"))
-        self.assertEqual(self.cwd("0xaaa", cache)[0], f"{HOME}/personal/github/pc-tenant")
+        self.assertEqual(self.cwd("0xaaa", mapping)[0], f"{HOME}/personal/github/pc-tenant")
 
     def test_an_unmapped_window_is_not_guessed(self):
         cwd, why = self.cwd("0xddd", {"0xaaa": ["0xa1"]})

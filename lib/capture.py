@@ -186,7 +186,8 @@ def capture(name: str = "last", clients: object | None = None) -> str:
     orders = slot_orders(windows, layout_slot_order())
     profiles = {app: ",".join(replay.last_active_profiles(app))
                 for app in replay.BROWSERS
-                if any(c.get("class") == app for c in windows)}
+                if any(c.get("class") == app for c in windows)
+                and (app != "helium" or replay.helium_windows_use_default_profile(windows))}
 
     for c in windows:
         klass = c.get("class", "")

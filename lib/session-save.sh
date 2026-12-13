@@ -222,21 +222,17 @@ if ! clients="$(jq '
     exit 3
 fi
 
-# Ghostty serves every window from one process, so /proc alone cannot tell
-# which shell is in which window. Ghostty can: lib/ghostty_surfaces.py asks it
-# about each terminal it has not placed yet and caches the answer by window
-# address, where capture.py and annotate.py below read it. A desktop that has
-# not changed costs no question, and no question is asked that could switch a
-# tab or a split's focus: =all asks about those too, on request. If this
-# fails, those windows only lose their directory, as before; the save goes on.
-if [[ "${OMASESSION_GHOSTTY_SURFACES:-true}" != "false" ]]; then
-    surface_args=(update)
-    [[ "${OMASESSION_GHOSTTY_SURFACES:-}" == "all" ]] && surface_args+=(--all)
-    OMASESSION_STATE_DIR="$STATE_DIR" timeout --kill-after=5 20 \
-        python3 "${BASH_SOURCE[0]%/*}/ghostty_surfaces.py" "${surface_args[@]}" <<<"$clients" >/dev/null \
-        || err "could not ask Ghostty which window each terminal is in -- their directories may be missing"
+# Presenting a Ghostty surface can switch tabs or move focus. Only an
+# explicitly requested save may do it. The answer belongs to this capture.
+unset OMASESSION_GHOSTTY_SURFACE_MAP
+if [[ "${OMASESSION_GHOSTTY_SURFACES:-false}" == "all" ]]; then
+    if surface_map="$(timeout --kill-after=5 20 \
+        python3 "${BASH_SOURCE[0]%/*}/ghostty_surfaces.py" map <<<"$clients")"; then
+        export OMASESSION_GHOSTTY_SURFACE_MAP="$surface_map"
+    else
+        err "could not match Ghostty surfaces -- some window directories may be missing"
+    fi
 fi
-export OMASESSION_STATE_DIR="$STATE_DIR"
 
 # Special workspaces (scratchpad) have negative ids and are excluded here, as
 # they are in the replay: neither side can place them. A desktop whose windows

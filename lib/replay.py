@@ -27,6 +27,7 @@ import json
 import shlex
 import shutil
 import signal
+import stat
 import re
 import os
 import subprocess
@@ -161,6 +162,8 @@ HELIUM_ARCH_LAUNCHERS = {
     Path("/opt/helium-browser-bin/helium-wrapper"),
 }
 HELIUM_SYSTEM_FLAGS = Path("/etc/helium-browser-flags.conf")
+HELIUM_FLAGS_MAX_BYTES = 64 * 1024
+HELIUM_LITERAL_FLAG = re.compile(r"-{1,2}[a-zA-Z0-9][a-zA-Z0-9-]*(?:=[a-zA-Z0-9_./,:@%+=#-]*)?")
 
 
 def profile_root(app: str) -> Path:
@@ -168,54 +171,121 @@ def profile_root(app: str) -> Path:
     return Path(BROWSERS[app]["profile"]).expanduser().parent.parent
 
 
-def sets_user_data_dir(args) -> bool:
-    """True when a Chromium argument list picks its own data directory."""
-    return any(arg.partition("=")[0] in ("--user-data-dir", "-user-data-dir")
+def helium_selects_profile(args) -> bool:
+    return any(arg.partition("=")[0].lstrip("-") in ("user-data-dir", "profile-directory")
                for arg in args)
 
 
-def helium_flags_file_sets_data_dir(path: Path) -> bool:
-    """True when the Arch wrapper would add --user-data-dir from this flags file.
-
-    The wrapper skips blank and # lines and shell-splits the rest. Other flags
-    (Omarchy's --load-extension, for one) leave the profile alone. A file that
-    can't be read or parsed counts as an override, to stay on the safe side.
-    """
-    if not path.exists():
-        return False
+def helium_flags_may_select_profile(path: Path) -> bool:
+    """Return true for profile overrides or flags we cannot interpret safely."""
     try:
-        lines = path.read_text().splitlines()
+        with open(path, "rb", opener=lambda name, flags: os.open(
+                name, flags | os.O_NONBLOCK | os.O_NOFOLLOW)) as file:
+            info = os.fstat(file.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > HELIUM_FLAGS_MAX_BYTES:
+                return True
+            raw = file.read(HELIUM_FLAGS_MAX_BYTES + 1)
+    except FileNotFoundError:
+        return False
     except OSError:
         return True
+    if len(raw) > HELIUM_FLAGS_MAX_BYTES:
+        return True
+    try:
+        lines = raw.decode("utf-8").split("\n")
+    except UnicodeError:
+        return True
+    # The Arch wrapper evaluates shell syntax. Only literal flags prove that
+    # it will keep the default profile. A hash inside a value is literal.
     for line in lines:
-        try:
-            if sets_user_data_dir(shlex.split(line, comments=True)):
-                return True
-        except ValueError:
+        if not line.strip(" \t") or line.lstrip(" \t").startswith("#"):
+            continue
+        args = re.split(r"[ \t]+", line.strip(" \t"))
+        if not all(HELIUM_LITERAL_FLAG.fullmatch(arg) for arg in args) or helium_selects_profile(args):
             return True
     return False
 
 
+def helium_launch_environment() -> dict[str, str] | None:
+    """A scoped UWSM app inherits the live compositor environment."""
+    keys = ("HOME", "PATH", "UWSM_APP_UNIT_TYPE", "BASH_ENV", "XDG_CONFIG_HOME",
+            "CHROME_CONFIG_HOME", "CHROME_USER_DATA_DIR", "HELIUM_USER_FLAGS")
+    encoded_keys = ",".join(lua(key) for key in keys)
+    script = f"""
+        local rows = {{'OMASESSION_ENV'}}
+        for _, key in ipairs({{{encoded_keys}}}) do
+            local value = os.getenv(key)
+            if value then
+                local hex = value:gsub('.', function(c)
+                    return string.format('%02x', string.byte(c))
+                end)
+                table.insert(rows, key .. '=' .. hex)
+            end
+        end
+        return table.concat(rows, '\\n')
+    """
+    try:
+        marker, *rows = hypr(script).splitlines()
+        if marker != "OMASESSION_ENV":
+            return None
+        settings = {}
+        for row in rows:
+            key, value = row.split("=", 1)
+            if key not in keys or key in settings:
+                return None
+            settings[key] = os.fsdecode(bytes.fromhex(value))
+    except (OSError, ValueError):
+        return None
+    return settings if settings.get("UWSM_APP_UNIT_TYPE", "scope") == "scope" else None
+
+
+def helium_profile_environment_is_default(settings: dict[str, str]) -> bool:
+    default_home = Path.home()
+    return (settings.get("HOME") == str(default_home)
+            and Path(settings.get("XDG_CONFIG_HOME") or default_home / ".config") == default_home / ".config"
+            and not any(settings.get(key) for key in ("BASH_ENV", "CHROME_CONFIG_HOME", "CHROME_USER_DATA_DIR"))
+            and not helium_selects_profile(settings.get("HELIUM_USER_FLAGS", "").split()))
+
+
+def helium_windows_use_default_profile(clients: list[dict]) -> bool:
+    """Only read Local State when every captured Helium process uses its default."""
+    pids = {int(client.get("pid") or 0) for client in clients if client.get("class") == "helium"}
+    if not pids or 0 in pids:
+        return False
+    for pid in pids:
+        process = Path(f"/proc/{pid}")
+        try:
+            if process.joinpath("exe").readlink() not in HELIUM_ARCH_LAUNCHERS:
+                return False
+            args = process.joinpath("cmdline").read_bytes().split(b"\0")
+            settings = dict(os.fsdecode(item).split("=", 1)
+                            for item in process.joinpath("environ").read_bytes().split(b"\0") if b"=" in item)
+        except OSError:
+            return False
+        if not args[0] or helium_selects_profile(map(os.fsdecode, args[1:])):
+            return False
+        if not helium_profile_environment_is_default(settings):
+            return False
+    return True
+
+
 def helium_uses_default_profile(command: str) -> bool:
     """Allow profile writes for a known launcher with no profile overrides."""
-    argv = shlex.split(command)
-    launcher = shutil.which(argv[0]) if argv else None
-    if not launcher or Path(launcher).resolve() not in HELIUM_ARCH_LAUNCHERS:
+    launch_env = helium_launch_environment()
+    if launch_env is None or not helium_profile_environment_is_default(launch_env):
         return False
-    if sets_user_data_dir(argv[1:]):
+    try:
+        argv = shlex.split(command)
+        launcher = shutil.which(argv[0], path=launch_env.get("PATH", os.defpath)) if argv else None
+        if not launcher or Path(launcher).resolve() not in HELIUM_ARCH_LAUNCHERS:
+            return False
+    except (OSError, RuntimeError, ValueError):
         return False
-    if any(os.environ.get(key) for key in ("CHROME_CONFIG_HOME", "CHROME_USER_DATA_DIR")):
+    if helium_selects_profile(argv[1:]):
         return False
-    # The wrapper splits HELIUM_USER_FLAGS on whitespace.
-    if sets_user_data_dir(os.environ.get("HELIUM_USER_FLAGS", "").split()):
-        return False
-    default_config = Path.home() / ".config"
-    config = Path(os.environ.get("XDG_CONFIG_HOME") or default_config)
-    # Arch prepends these files to the command line. Leave profile selection to
-    # the launcher when they pick a data directory the snapshot doesn't know.
-    return (config == default_config
-            and not helium_flags_file_sets_data_dir(config / "helium-browser-flags.conf")
-            and not helium_flags_file_sets_data_dir(HELIUM_SYSTEM_FLAGS))
+    config = Path.home() / ".config"
+    return (not helium_flags_may_select_profile(config / "helium-browser-flags.conf")
+            and not helium_flags_may_select_profile(HELIUM_SYSTEM_FLAGS))
 
 
 def last_active_profiles(app: str) -> list[str]:
@@ -227,10 +297,11 @@ def last_active_profiles(app: str) -> list[str]:
     """
     try:
         state = json.loads((profile_root(app) / "Local State").read_text())
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return []
-    profiles = state.get("profile", {}).get("last_active_profiles", [])
-    return [p for p in profiles if isinstance(p, str) and valid_profile(p)]
+    profile_state = state.get("profile") if isinstance(state, dict) else None
+    profiles = profile_state.get("last_active_profiles") if isinstance(profile_state, dict) else None
+    return [p for p in profiles if isinstance(p, str) and valid_profile(p)] if isinstance(profiles, list) else []
 
 
 def valid_profile(name: str) -> bool:
@@ -1037,7 +1108,7 @@ def restore_browser(app: str, specs: list[dict], titles: list[dict],
             # A plain launch restores only the last-used profile. The save
             # records every active profile; Local State is the fallback.
             saved = specs[0].get("browser_profiles")
-            profiles = ([p for p in saved.split(",") if p] if isinstance(saved, str)
+            profiles = ([p for p in saved.split(",") if valid_profile(p)] if isinstance(saved, str)
                         else last_active_profiles(app)) or ["Default"]
             print(f"[browser] {app}: {want} window(s) in {len(profiles)} profile(s) "
                   f"-- requesting their saved sessions")

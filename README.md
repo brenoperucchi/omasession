@@ -54,17 +54,12 @@ Ghostty, foot, kitty and Alacritty reopen in the directory they were in. A
 terminal attached to tmux reattaches to that same session instead of
 opening a bare shell ([`docs/plans/005`](docs/plans/005-tmux-session-recovery.md)).
 
-Ghostty serves all its windows from one process, so the process alone cannot
-say which shell is in which window. A save asks Ghostty instead, by the ID it
-gives each terminal (`GHOSTTY_SURFACE_ID`), once per new terminal, without
-moving focus. The directory never comes from the window title.
-
-Asking brings a terminal forward in its window, which would select a
-background tab or move the focus to another split. So the automatic save only
-asks about a window's only shell. Tabs and splits added to a window are never
-asked about; such a window comes back in its first shell's folder.
-`OMASESSION_GHOSTTY_SURFACES=all omasession save` asks about them too, and may
-switch their tabs. `OMASESSION_GHOSTTY_SURFACES=false` asks nothing.
+When Ghostty serves several windows from one process, save a named layout
+with `OMASESSION_GHOSTTY_SURFACES=all $OMASESSION save ghostty-work` to match its
+shells to their windows. The lookup can select a tab or split and temporarily
+move focus. Automatic snapshots leave focus alone. If OmaSession cannot
+identify a window's shell, it leaves the working directory out of that window's
+saved command.
 
 A terminal can also come back running the program it had in the foreground.
 Only the programs you list are relaunched, since rerunning whatever was in
@@ -90,7 +85,9 @@ pre-shutdown hook is needed: 3 of 3 tabs came back with it, 0 of 3 without,
 on Chromium and Chrome ([`docs/plans/001`](docs/plans/001-RESULTADO.md)).
 
 - **Every profile.** The save records which profiles were open, and restore
-  launches each one with `--profile-directory`.
+  launches each one with `--profile-directory`. Helium uses its own profile
+  selection when the launcher or flags point to a custom profile or when
+  OmaSession cannot verify the default profile.
 - **Web apps.** A window opened with `--app=URL`, Omarchy's web apps
   included, reopens as the same app on the same profile. The URL comes from
   the window class or its desktop entry, and the browser from the window's

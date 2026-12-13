@@ -219,6 +219,8 @@ class HeliumCases(unittest.TestCase):
         cases = (
             ("helium-browser --user-data-dir=/custom", {}, False),
             ("helium-browser --user-data-dir /custom", {}, False),
+            ("helium-browser --profile-directory=Work", {}, False),
+            ("helium-browser", {"BASH_ENV": "/custom/startup"}, False),
             ("helium-browser -user-data-dir=/custom", {}, False),
             ("env CHROME_USER_DATA_DIR=/custom helium-browser", {}, False),
             ("helium-browser", {"CHROME_USER_DATA_DIR": "/custom"}, False),
@@ -240,9 +242,13 @@ class HeliumCases(unittest.TestCase):
             ({"flags_text": "# --user-data-dir=/custom\n\n" + extensions}, {}, True),
             ({"flags_text": extensions + "--user-data-dir /custom\n"}, {}, False),
             ({"flags_text": "--ozone-platform=wayland --user-data-dir=/custom\n"}, {}, False),
+            ({"flags_text": "--load-extension=/theme#1 --user-data-dir=/custom\n"}, {}, False),
+            ({"flags_text": "--load-extension=/theme#1\n"}, {}, True),
+            ({"flags_text": "--load-extension=$HELIUM_EXTENSION\n"}, {}, False),
             ({"flags_text": "--unbalanced 'quote\n"}, {}, False),
             ({"system_flags_text": extensions}, {}, True),
             ({"system_flags_text": "--user-data-dir=/custom\n"}, {}, False),
+            ({"system_flags_text": "--profile-directory=Work\n"}, {}, False),
             ({}, {"HELIUM_USER_FLAGS": "--ozone-platform=wayland"}, True),
             # helium-browser-bin's own launcher.
             ({"launcher": "/opt/helium-browser-bin/helium-wrapper"}, {}, True),
@@ -251,6 +257,27 @@ class HeliumCases(unittest.TestCase):
             with self.subTest(files=files, env=env):
                 self.check_launch("helium-browser", env, user_flags=False, profile_available=True,
                                   should_arm=should_repair, **files)
+
+    def test_uncertain_flags_file_blocks_profile_repair(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "helium-browser-flags.conf"
+            self.assertFalse(replay.helium_flags_may_select_profile(path))
+            path.write_bytes(b"\xff")
+            self.assertTrue(replay.helium_flags_may_select_profile(path))
+            path.write_text("#" * (64 * 1024 + 1))
+            self.assertTrue(replay.helium_flags_may_select_profile(path))
+            path.unlink()
+            path.symlink_to(Path(directory) / "absent")
+            self.assertTrue(replay.helium_flags_may_select_profile(path))
+            path.unlink()
+            os.mkfifo(path)
+            self.assertTrue(replay.helium_flags_may_select_profile(path))
+
+    def test_profile_repair_requires_the_compositor_environment(self) -> None:
+        for env in (None, {"HOME": "/custom"}):
+            with self.subTest(env=env), \
+                 patch.object(replay, "helium_launch_environment", return_value=env):
+                self.assertFalse(replay.helium_uses_default_profile("helium-browser"))
 
     def test_missing_profile_gets_one_native_launch(self) -> None:
         self.check_launch("helium-browser", {}, user_flags=False, profile_available=False,
@@ -282,7 +309,9 @@ class HeliumCases(unittest.TestCase):
             with (
                 patch.dict(os.environ, env, clear=True),
                 patch("pathlib.Path.home", return_value=home),
-                patch("shutil.which", side_effect=lambda name: {
+                patch.object(replay, "helium_launch_environment",
+                             return_value={"HOME": str(home), **env}),
+                patch("shutil.which", side_effect=lambda name, **kwargs: {
                     "helium-browser": launcher,
                     "env": "/usr/bin/env",
                 }.get(name)),

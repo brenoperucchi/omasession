@@ -1,52 +1,9 @@
 #!/usr/bin/env python3
-"""Which Ghostty window each shell belongs to, asked of Ghostty itself.
+"""Map Ghostty surfaces for an explicitly requested save.
 
-Ghostty's GTK build serves every window from one process (single-instance
-mode, which is also what makes a new window open fast), so the shells of all
-its windows are siblings under one pid and /proc cannot say which is whose.
-The window title cannot either: whatever runs in the terminal sets it to
-anything it likes, so reading a folder out of it is a guess.
-
-Ghostty does know. Each terminal (a "surface") has an ID, exported to the
-shell it starts as GHOSTTY_SURFACE_ID, and Ghostty's D-Bus action
-present-surface takes that ID and asks the compositor to activate the
-surface's window. While Hyprland's misc:focus_on_activate is off the request
-moves no focus: Hyprland marks the window urgent instead and reports
-urgent>>ADDRESS on its event socket. The focused window is never marked
-urgent, so a surface that reports nothing is in the focused window.
-
-The answer is cached by window address. An address and a surface ID both last
-as long as their window, so each surface is asked about once, when it first
-shows up; the directory itself is always read fresh from the shell.
-
-Asking is not free when a window holds more than one surface. present-surface
-brings the surface forward inside its window: a shell in a background tab
-becomes the selected tab, and a shell in a split takes the keyboard focus from
-the split being typed in. The snapshot timer saves every 30 seconds, so that
-would happen to anyone who opens a tab, at a moment they did not choose. So the
-timer asks only when no answer can do that: when the new shells and the windows
-without one are equally many, every such window holds exactly one shell, and
-presenting a window's only shell changes nothing in it. Exactly one of each
-needs no question at all. New shells that appear while every window already has
-one are tabs or splits of those windows (or the quick terminal): they are kept
-aside as extras and never asked about by the timer. Anything else is left
-alone. OMASESSION_GHOSTTY_SURFACES=all asks about every unplaced shell on
-request, tabs included, for when that switch is acceptable.
-
-A shell younger than SETTLE seconds may belong to a window Hyprland has not
-mapped yet, so while one exists the timer decides nothing and waits for the
-next save.
-
-Measured 2026-12-10 on Ghostty 1.4.0 and Hyprland 0.57.2: three windows of one
-Ghostty process, all titled by the program running in them, each mapped to
-its own surface, with the focused window unchanged throughout. With
-focus_on_activate left on, the same request focused the window on some calls
-and not on others, so it is switched off for the few hundred milliseconds the
-questions take and restored after.
-
-    ghostty_surfaces.py update   < hyprctl clients -j   (session-save.sh)
-    ghostty_surfaces.py update --all                     (tabs and splits too)
-    ghostty_surfaces.py show                             (the cached map)
+Presenting a surface can change the selected tab or split, or move focus.
+Only manual probes call Ghostty. The map stays with that save because a tab
+can move between existing windows while keeping its surface ID.
 """
 
 from __future__ import annotations
@@ -54,45 +11,57 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
 import time
+from collections import deque
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import safe_fs  # noqa: E402
 
-GHOSTTY_CLASSES = {"com.mitchellh.ghostty", "ghostty"}
+GHOSTTY_CLASSES = ("com.mitchellh.ghostty", "ghostty")
 BUS_NAME = "com.mitchellh.ghostty"
 OBJECT_PATH = "/com/mitchellh/ghostty"
-CACHE_NAME = "ghostty-surfaces.json"
-ENV_KEY = b"GHOSTTY_SURFACE_ID="
-# How long to wait for the urgent event of one surface. It arrived in 10-20 ms
-# on the machine above; only a surface in the focused window waits it out.
+MAP_ENV = "OMASESSION_GHOSTTY_SURFACE_MAP"
+SURFACE_ID = re.compile(r"0x[0-9a-fA-F]{1,16}")
+ADDRESS = re.compile(r"(?:0x)?([0-9a-fA-F]{1,16})")
+MAX_MAP_BYTES = 32 * 1024
+MAX_CLIENT_BYTES = 4 * 1024 * 1024
+COMMAND_TIMEOUT = 1.5
 ANSWER_TIMEOUT = 0.5
-# Seconds a shell must have run before the timer counts it. Ghostty starts the
-# shell as it builds the window, and Hyprland lists the window once it maps,
-# a moment later; a shell counted in between would look like a tab.
-SETTLE = 2.0
+PROBE_TIMEOUT = 10.0
 
 
-def state_dir() -> Path:
-    explicit = os.environ.get("OMASESSION_STATE_DIR")
-    if explicit:
-        return Path(explicit)
-    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local/state")
-    return Path(base) / "omasession"
+def window_address(value: object) -> str | None:
+    match = ADDRESS.fullmatch(value) if isinstance(value, str) else None
+    if match and int(match[1], 16):
+        return f"{int(match[1], 16):#x}"
+    return None
 
 
-# ── the process side ─────────────────────────────────────────────────────────
+def surfaces_of_window(address: str) -> list[str]:
+    """Return the surface IDs from the current save's probe, if any."""
+    raw = os.environ.get(MAP_ENV, "")
+    if not raw or len(raw) > MAX_MAP_BYTES:
+        return []
+    try:
+        mapping = json.loads(raw)
+    except (ValueError, RecursionError):
+        return []
+    matches = mapping.get(window_address(address)) if isinstance(mapping, dict) else None
+    if not isinstance(matches, list):
+        return []
+    return [sid for sid in matches if isinstance(sid, str) and SURFACE_ID.fullmatch(sid)]
 
-def _children(pid) -> list[str]:
-    kids: list[str] = []
+
+def _children(pid: int | str) -> set[str]:
+    kids: set[str] = set()
     try:
         for task in Path(f"/proc/{pid}/task").iterdir():
             try:
-                kids.extend((task / "children").read_text().split())
+                kids.update(value for value in (task / "children").read_text().split()
+                            if value.isascii() and value.isdigit())
             except OSError:
                 continue
     except OSError:
@@ -100,181 +69,90 @@ def _children(pid) -> list[str]:
     return kids
 
 
-def surface_of(pid) -> str | None:
-    """The GHOSTTY_SURFACE_ID a process was started with, or None."""
+def surface_of(pid: int | str) -> str | None:
+    """The Ghostty surface ID exported to a process when it started."""
     try:
         environ = Path(f"/proc/{pid}/environ").read_bytes()
     except OSError:
         return None
     for entry in environ.split(b"\0"):
-        if entry.startswith(ENV_KEY):
-            value = entry[len(ENV_KEY):].decode(errors="replace").strip()
-            return value or None
+        if entry.startswith(b"GHOSTTY_SURFACE_ID="):
+            sid = entry.partition(b"=")[2].decode(errors="replace")
+            if SURFACE_ID.fullmatch(sid) and int(sid, 16):
+                return sid
     return None
 
 
-def shell_age(pid) -> float | None:
-    """Seconds since a process started, or None when /proc cannot say."""
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-        uptime = float(Path("/proc/uptime").read_text().split()[0])
-    except (OSError, ValueError, IndexError):
-        return None
-    try:
-        # Field 22, counted after the command name, which may hold spaces.
-        start = int(stat.rpartition(")")[2].split()[19])
-    except (ValueError, IndexError):
-        return None
-    return uptime - start / os.sysconf("SC_CLK_TCK")
-
-
-def live_surfaces(pid: int) -> dict[str, str]:
-    """Every surface of one Ghostty process: {surface ID: its top process}.
-
-    The top process is the first descendant carrying the ID, normally the
-    shell. Its own children inherit the same ID (a program started from that
-    shell), so the walk stops there.
-    """
-    found: dict[str, str] = {}
-    queue = [(str(pid), 0)]
-    seen: set[str] = set()
+def live_surfaces(pid: int) -> set[str]:
+    """Find the first descendant carrying each surface ID."""
+    found: set[str] = set()
+    queue = deque([(pid, 0)])
+    seen: set[str] = {str(pid)}
     while queue:
-        current, depth = queue.pop(0)
-        if current in seen or depth > 3:
-            continue
-        seen.add(current)
-        for kid in _children(current):
+        current, depth = queue.popleft()
+        for kid in _children(current) - seen:
+            seen.add(kid)
             sid = surface_of(kid)
             if sid:
-                found.setdefault(sid, kid)
-            else:
+                found.add(sid)
+            elif depth < 3:
                 queue.append((kid, depth + 1))
     return found
 
 
-# ── the cache ────────────────────────────────────────────────────────────────
-
-def load(directory: Path | None = None) -> dict[str, list[str]]:
-    """{window address: [surface IDs]} as last written, or {}."""
-    return load_state(directory)[0]
-
-
-def load_state(directory: Path | None = None) -> tuple[dict[str, list[str]], list[str]]:
-    """The cached windows, and the extras: surfaces known to sit in a window
-    that already had one (a tab or a split), window unknown."""
-    directory = directory or state_dir()
+def _command(*args: str) -> str | None:
     try:
-        fd = safe_fs.open_dir_chain(str(directory), create=False)
-    except (OSError, ValueError):
-        return {}
-    try:
-        raw = safe_fs.read_bytes(fd, CACHE_NAME)
-    except (OSError, ValueError):
-        raw = None
-    finally:
-        os.close(fd)
-    try:
-        doc = json.loads(raw or b"{}")
-    except ValueError:
-        return {}, []
-    if not isinstance(doc, dict):
-        return {}, []
-    windows = doc.get("windows")
-    extras = doc.get("extras")
-    windows = {str(a): [str(s) for s in sids] for a, sids in windows.items()
-               if isinstance(sids, list)} if isinstance(windows, dict) else {}
-    extras = [str(s) for s in extras] if isinstance(extras, list) else []
-    return windows, extras
-
-
-def store(windows: dict[str, list[str]], directory: Path | None = None,
-          extras: list[str] | None = None) -> None:
-    directory = directory or state_dir()
-    fd = safe_fs.open_dir_chain(str(directory), create=True)
-    try:
-        doc = {"windows": windows}
-        if extras:
-            doc["extras"] = sorted(extras)
-        body = json.dumps(doc, indent=2, sort_keys=True) + "\n"
-        safe_fs.write_bytes(fd, CACHE_NAME, body.encode())
-    finally:
-        os.close(fd)
-
-
-def surfaces_of_window(address: str, directory: Path | None = None) -> list[str]:
-    return load(directory).get(address, [])
-
-
-# ── asking Ghostty ───────────────────────────────────────────────────────────
-
-def bus_owner_pid() -> int | None:
-    """The pid of the Ghostty process that owns the D-Bus name, if any.
-
-    present-surface reaches only that process, so only its surfaces can be
-    asked about; a Ghostty started with its own --class has a bus name of its
-    own and is left out.
-    """
-    try:
-        out = subprocess.run(
-            ["gdbus", "call", "--session", "-d", "org.freedesktop.DBus",
-             "-o", "/org/freedesktop/DBus",
-             "-m", "org.freedesktop.DBus.GetConnectionUnixProcessID", BUS_NAME],
-            capture_output=True, text=True, timeout=5)
+        out = subprocess.run(args, capture_output=True, text=True, errors="replace",
+                             timeout=COMMAND_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    # The reply reads "(uint32 1718794,)": the pid is the last number.
-    match = re.search(r"(\d+)\D*$", out.stdout)
-    return int(match.group(1)) if out.returncode == 0 and match else None
+    return out.stdout if out.returncode == 0 else None
 
 
-def present(sid: str) -> bool:
+def bus_owner() -> tuple[str, int] | None:
+    """Use the connection's unique D-Bus name so it cannot change mid-probe."""
+    call = ("gdbus", "call", "--session", "-d", "org.freedesktop.DBus",
+            "-o", "/org/freedesktop/DBus", "-m")
+    name_reply = _command(*call, "org.freedesktop.DBus.GetNameOwner", BUS_NAME)
+    match = re.fullmatch(r"\('(:[0-9]+\.[0-9]+)',\)\s*", name_reply or "")
+    if not match:
+        return None
+    name = match[1]
+    pid_reply = _command(*call, "org.freedesktop.DBus.GetConnectionUnixProcessID", name)
+    pid = re.fullmatch(r"\(uint32 ([1-9][0-9]*),\)\s*", pid_reply or "")
+    return (name, int(pid[1])) if pid else None
+
+
+def present(destination: str, sid: str) -> bool:
+    value = int(sid, 16)
+    return _command("gdbus", "call", "--session", "-d", destination,
+                    "-o", OBJECT_PATH, "-m", "org.gtk.Actions.Activate",
+                    "present-surface", f"[<uint64 {value}>]", "{}") is not None
+
+
+def active_window() -> str | None:
     try:
-        number = int(sid, 16) if sid.lower().startswith("0x") else int(sid)
-    except ValueError:
-        return False
-    try:
-        out = subprocess.run(
-            ["gdbus", "call", "--session", "-d", BUS_NAME, "-o", OBJECT_PATH,
-             "-m", "org.gtk.Actions.Activate", "present-surface",
-             f"[<uint64 {number}>]", "{}"],
-            capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return out.returncode == 0
-
-
-def _hyprctl(*args: str) -> str:
-    try:
-        out = subprocess.run(["hyprctl", *args], capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    return out.stdout
-
-
-def focus_on_activate() -> bool | None:
-    try:
-        value = json.loads(_hyprctl("getoption", "misc:focus_on_activate", "-j") or "{}")
+        active = json.loads(_command("hyprctl", "activewindow", "-j") or "{}")
     except ValueError:
         return None
-    if "bool" in value:
-        return bool(value["bool"])
-    if "int" in value:
-        return bool(value["int"])
-    return None
+    return window_address(active.get("address")) if isinstance(active, dict) else None
 
 
-def set_focus_on_activate(value: bool) -> bool:
-    lua = f"hl.config({{misc={{focus_on_activate={'true' if value else 'false'}}}}})"
-    _hyprctl("repl", lua)
-    return focus_on_activate() is value
+def focus_window(address: str) -> bool:
+    address = window_address(address)
+    if not address:
+        return False
+    _command("hyprctl", "repl", f'hl.dispatch(hl.dsp.focus({{window="address:{address}"}}))')
+    return active_window() == address
 
 
 def event_socket() -> socket.socket | None:
     runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
-    signature = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "")
+    signature = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
     if not signature:
         return None
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(COMMAND_TIMEOUT)
     try:
         sock.connect(f"{runtime}/hypr/{signature}/.socket2.sock")
     except OSError:
@@ -284,201 +162,121 @@ def event_socket() -> socket.socket | None:
 
 
 class Events:
-    """Hyprland's event socket, read one line at a time with a deadline."""
+    """Read Hyprland's window focus and urgency events with a deadline."""
 
     def __init__(self, sock: socket.socket):
         self.sock = sock
-        self.buffer = b""
 
-    def drain(self) -> None:
+    def drain(self) -> bool:
         self.sock.setblocking(False)
         try:
-            while self.sock.recv(65536):
-                pass
-        except (BlockingIOError, OSError):
+            for _ in range(8):
+                if not self.sock.recv(65536):
+                    return False
+        except BlockingIOError:
+            return True
+        except OSError:
             pass
-        self.buffer = b""
+        return False
 
-    def urgent(self, wanted: set[str], timeout: float) -> str | None:
-        """The first urgent>>ADDRESS for one of the wanted addresses, or None."""
+    def activations(self, timeout: float, ignore_focus: str | None = None) -> set[str]:
         deadline = time.monotonic() + timeout
-        while True:
-            while b"\n" in self.buffer:
-                line, self.buffer = self.buffer.split(b"\n", 1)
-                kind, _, data = line.decode(errors="replace").partition(">>")
-                if kind == "urgent":
-                    address = "0x" + data.strip().removeprefix("0x")
-                    if address in wanted:
-                        return address
-            left = deadline - time.monotonic()
-            if left <= 0:
-                return None
+        addresses: set[str] = set()
+        buffer = b""
+        while (left := deadline - time.monotonic()) > 0:
             self.sock.settimeout(left)
             try:
                 chunk = self.sock.recv(65536)
-            except (socket.timeout, BlockingIOError):
-                return None
+            except TimeoutError:
+                break
             except OSError:
-                return None
+                return set()
             if not chunk:
-                return None
-            self.buffer += chunk
+                return set()
+            *lines, buffer = (buffer + chunk).split(b"\n")
+            if len(buffer) > 65536:
+                return set()
+            for line in lines:
+                kind, _, value = line.decode(errors="replace").partition(">>")
+                if kind not in {"activewindowv2", "urgent"}:
+                    continue
+                address = window_address(value.strip())
+                if address and (kind == "urgent" or address != ignore_focus):
+                    addresses.add(address)
+            if len(addresses) > 1:
+                break
+        return addresses
 
 
-def ask(sids: list[str], wanted: set[str], events: Events,
-        present_fn=present, timeout: float = ANSWER_TIMEOUT) -> dict[str, str | None]:
-    """{surface ID: the window address it reported, or None for no answer}."""
-    answers: dict[str, str | None] = {}
-    events.drain()
-    for sid in sids:
-        answers[sid] = events.urgent(wanted, timeout) if present_fn(sid) else None
-    return answers
-
-
-def assign(answers: dict[str, str | None], active: str | None) -> dict[str, list[str]]:
-    """Turn the answers into {window address: [surface IDs]}.
-
-    A surface that reported nothing is in the focused window: Hyprland marks
-    every other window urgent on request, never the focused one. The caller
-    passes active only when that holds (the focused window is one of this
-    Ghostty's and has nothing placed yet); otherwise it is None and a silent
-    surface stays unplaced.
-    """
-    windows: dict[str, list[str]] = {}
-    for sid, address in answers.items():
-        address = address or active
-        if address:
-            windows.setdefault(address, []).append(sid)
-    return windows
-
-
-def update(clients: list[dict], directory: Path | None = None,
-           owner=bus_owner_pid, live=live_surfaces, connect=event_socket,
-           present_fn=present, get_option=focus_on_activate,
-           set_option=set_focus_on_activate, active_window=None,
-           age=shell_age, everything: bool = False) -> dict[str, list[str]]:
-    """Refresh the cached map for the Ghostty windows on screen and return it.
-
-    Only surfaces the cache does not already place are considered, so a
-    desktop that has not changed costs two /proc walks and no D-Bus call. With
-    everything false (the timer) a question is asked only when it cannot
-    switch a tab or move focus between splits; see the module docstring.
-    """
-    cached, cached_extras = load_state(directory)
-    pid = owner()
-    ghostty = [c for c in clients
-               if c.get("class") in GHOSTTY_CLASSES and c.get("mapped", True)]
-    if not pid:
+def map_surfaces(clients: list[dict]) -> dict[str, list[str]]:
+    """Observe the windows for which Ghostty's probe produces an IPC event."""
+    ghostty = [client for client in clients if isinstance(client, dict)
+               and client.get("mapped") and client.get("class") in GHOSTTY_CLASSES]
+    if not ghostty or not (owner := bus_owner()):
         return {}
-    mine = {c["address"] for c in ghostty if int(c.get("pid") or 0) == pid}
-    surfaces = live(pid)
-    if not mine or not surfaces:
-        if cached or cached_extras:
-            store({}, directory)
+    name, pid = owner
+    windows = {address for client in ghostty if str(client.get("pid")) == str(pid)
+               and (address := window_address(client.get("address")))}
+    if not windows or not (surfaces := live_surfaces(pid)) or not (sock := event_socket()):
         return {}
 
-    kept = {address: [s for s in sids if s in surfaces]
-            for address, sids in cached.items() if address in mine}
-    kept = {address: sids for address, sids in kept.items() if sids}
-    placed = {s for sids in kept.values() for s in sids}
-    extras = {s for s in cached_extras if s in surfaces and s not in placed}
-    fresh = sorted(s for s in surfaces if s not in placed and s not in extras)
-    open_windows = sorted(a for a in mine if a not in kept)
+    previous = active_window()
+    events = Events(sock)
+    deadline = time.monotonic() + PROBE_TIMEOUT
+    mapping: dict[str, list[str]] = {}
 
-    def settled(sid: str) -> bool:
-        seconds = age(surfaces[sid])
-        return seconds is None or seconds >= SETTLE
+    def ask(sid: str, ignore_focus: str | None = None) -> set[str] | None:
+        if time.monotonic() >= deadline or not events.drain() or not present(name, sid):
+            return None
+        return events.activations(ANSWER_TIMEOUT, ignore_focus)
 
-    if len(mine) == 1:
-        # One window: every surface of this process is in it, no question needed.
-        only = next(iter(mine))
-        kept.setdefault(only, []).extend(sorted(set(fresh) | extras))
-        extras = set()
-    elif everything:
-        asked = sorted(set(fresh) | extras)
-        if asked:
-            placed_now = _ask_and_place(asked, mine, kept, connect, present_fn,
-                                        get_option, set_option, active_window)
-            extras = (extras | set(fresh)) - placed_now
-    elif fresh and all(settled(s) for s in fresh):
-        orphans = [a for a in open_windows if a in cached]
-        if not open_windows:
-            # Every window already has a shell: these are tabs or splits.
-            extras |= set(fresh)
-        elif len(fresh) == len(open_windows) and not (orphans and extras):
-            # Each open window holds exactly one shell, so presenting it
-            # changes nothing inside the window.
-            if len(fresh) == 1:
-                kept[open_windows[0]] = list(fresh)
-            else:
-                _ask_and_place(fresh, set(open_windows), kept, connect, present_fn,
-                               get_option, set_option, active_window)
-        # Otherwise some window holds several new shells, or a window that
-        # lost its last placed shell may hold an extra: asking could switch a
-        # tab, so the timer leaves it for OMASESSION_GHOSTTY_SURFACES=all.
-
-    if kept != cached or extras != set(cached_extras):
-        store(kept, directory, sorted(extras))
-    return kept
-
-
-def _ask_and_place(sids: list[str], wanted: set[str], kept: dict[str, list[str]],
-                   connect, present_fn, get_option, set_option, active_window) -> set[str]:
-    """Ask Ghostty where each surface is, add the answers to kept, and return
-    the surfaces placed. focus_on_activate is off for the questions."""
-    placed: set[str] = set()
-    active = active_window() if active_window else _active_address()
-    sock = connect()
-    original = get_option() if sock else None
-    if not sock or original is None:
-        if sock:
-            sock.close()
-        return placed
     try:
-        if not original or set_option(False):
-            answers = ask(sids, wanted, Events(sock), present_fn)
-            # Silence means "in the focused window" only while that window
-            # has no surface placed yet. Once it has one, a silent surface may
-            # be one without a window of its own (the quick terminal), so it
-            # is left unplaced.
-            focused = active if active in wanted and active not in kept else None
-            for address, got in assign(answers, focused).items():
-                kept.setdefault(address, []).extend(got)
-                placed.update(got)
+        for sid in sorted(surfaces):
+            observed = ask(sid)
+            if observed == set() and time.monotonic() < deadline:
+                # A request for the already focused window may be silent.
+                # Retry the same surface after moving focus away. The deliberate
+                # focus event itself provides no evidence about that surface.
+                active = active_window()
+                other = sorted(windows - {active})
+                if active in windows and other and focus_window(other[0]):
+                    observed = ask(sid, ignore_focus=other[0])
+            if not observed or len(observed) != 1 or not observed <= windows:
+                # A late event from a missed request could be mistaken for a
+                # reply to the next request. Keep only prior observations.
+                break
+            address = next(iter(observed))
+            mapping.setdefault(address, []).append(sid)
     finally:
-        if original:
-            set_option(True)
-        sock.close()
-    return placed
-
-
-def _active_address() -> str | None:
-    try:
-        return json.loads(_hyprctl("activewindow", "-j") or "{}").get("address")
-    except ValueError:
-        return None
+        try:
+            if previous and active_window() != previous:
+                focus_window(previous)
+        finally:
+            sock.close()
+    return mapping
 
 
 def main(argv: list[str]) -> int:
-    command = argv[1] if len(argv) > 1 else ""
-    if command == "update":
-        everything = "--all" in argv[2:]
-        raw = sys.stdin.read() if not sys.stdin.isatty() else ""
-        try:
-            clients = json.loads(raw) if raw.strip() else json.loads(_hyprctl("clients", "-j") or "[]")
-        except ValueError:
-            print("ghostty-surfaces: cannot parse the client list", file=sys.stderr)
-            return 1
-        windows = update(clients, everything=everything)
-        print(f"ghostty-surfaces: {sum(len(s) for s in windows.values())} surface(s) "
-              f"in {len(windows)} window(s)")
-        return 0
-    if command == "show":
-        print(json.dumps(load(), indent=2, sort_keys=True))
-        return 0
-    print("usage: ghostty_surfaces.py update [--all] | show", file=sys.stderr)
-    return 2
+    if argv[1:] != ["map"]:
+        print("usage: ghostty_surfaces.py map < clients.json", file=sys.stderr)
+        return 2
+    try:
+        raw = sys.stdin.read(MAX_CLIENT_BYTES + 1)
+        clients = json.loads(raw) if len(raw) <= MAX_CLIENT_BYTES else None
+    except (ValueError, RecursionError):
+        clients = None
+    if not isinstance(clients, list):
+        print("ghostty-surfaces: expected a JSON client list", file=sys.stderr)
+        return 2
+    print(json.dumps(map_surfaces(clients), sort_keys=True, separators=(",", ":")))
+    return 0
+
+
+def _interrupt(signum, _frame) -> None:
+    raise SystemExit(128 + signum)
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, _interrupt)
+    signal.signal(signal.SIGHUP, _interrupt)
     sys.exit(main(sys.argv))
