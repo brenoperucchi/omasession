@@ -187,6 +187,7 @@ DEFAULT_BROWSER_REPAIR=true
 DEFAULT_BROWSER_REPAIR_CHROME=true
 DEFAULT_APP_RESTORE_GHOSTTY=true
 DEFAULT_RESTORE_ORDER=auto
+DEFAULT_WINDOW_TIMEOUT=15
 
 config_get() { # config_get <key> <default> [raw_json]
     # $3, quando dado, poupa uma leitura de config.json que quem chama já fez
@@ -258,9 +259,12 @@ plugin_enabled() {
 
 # ── save ─────────────────────────────────────────────────────────────────────
 cmd_save() {
-    # --if-enabled is what the snapshot timer runs.
+    # The timer must never request a Ghostty probe, even if it inherits an
+    # interactive shell's opt-in.
+    local ghostty_surfaces="${OMASESSION_GHOSTTY_SURFACES:-false}"
     if [[ "${1:-}" == "--if-enabled" ]]; then
         shift
+        ghostty_surfaces=false
         if ! plugin_enabled; then
             say "the plugin is not enabled in omarchy-shell -- nothing to do"
             return 0
@@ -275,6 +279,7 @@ cmd_save() {
     set +e
     out="$(OMASESSION_BROWSER_REPAIR="$repair" \
         OMASESSION_TERMINAL_PROGRAMS="$terminal_programs" \
+        OMASESSION_GHOSTTY_SURFACES="$ghostty_surfaces" \
         OMASESSION_BROWSER_REPAIR_CHROME="$repair_chrome" OMASESSION_STATE_DIR="$STATE_DIR" \
         "$LIB/session-save.sh" "$name" 2>&1)"; rc=$?
     set -e
@@ -380,16 +385,18 @@ cmd_restore() {
     if [[ "$(config_get browserRestore "$DEFAULT_BROWSER_RESTORE")" == "false" ]]; then
         err "browserRestore=false ainda nao e respeitado; os browsers vao reabrir suas janelas"
     fi
-    local restore_ghostty restore_order
+    local restore_ghostty restore_order window_timeout
     restore_ghostty="$(config_get appRestoreGhostty "$DEFAULT_APP_RESTORE_GHOSTTY")"
     # restoreOrder: put windows back in their saved slot order (replay.py).
-    # auto (the default) does it only when the Lua config reports the order.
+    # auto (the default) does it only when the Lua config reports a slot order.
     restore_order="$(config_get restoreOrder "$DEFAULT_RESTORE_ORDER")"
+    window_timeout="$(config_get windowTimeoutSec "$DEFAULT_WINDOW_TIMEOUT")"
     local trigger=manual
     (( login )) && trigger=login
     OMASESSION_RESTORE_TRIGGER="$trigger" \
     OMASESSION_APP_RESTORE_GHOSTTY="$restore_ghostty" \
     OMASESSION_RESTORE_ORDER="$restore_order" \
+    OMASESSION_WINDOW_TIMEOUT="$window_timeout" \
         exec python3 "$LIB/replay.py" "$SESSION_DIR/$name.toml"
 }
 
@@ -400,7 +407,7 @@ cmd_restore() {
 cmd_restore_browser() {
     local app="${1:-google-chrome}"
     case "$app" in
-        chromium|google-chrome|brave-browser|vivaldi-stable) ;;
+        chromium|google-chrome|brave-browser|vivaldi-stable|helium) ;;
         *) die "unsupported browser class: $app" ;;
     esac
     hypr_env || die "no Hyprland instance -- nothing to restore into"
@@ -461,10 +468,12 @@ cmd_restore_app() {
     if ! flock -n 9; then
         die "another save or restore is already running"
     fi
-    local restore_order
+    local restore_order window_timeout
     restore_order="$(config_get restoreOrder "$DEFAULT_RESTORE_ORDER")"
+    window_timeout="$(config_get windowTimeoutSec "$DEFAULT_WINDOW_TIMEOUT")"
     exec env OMASESSION_RESTORE_TRIGGER=app OMASESSION_APP_RESTORE_GHOSTTY=true \
         OMASESSION_RESTORE_ORDER="$restore_order" \
+        OMASESSION_WINDOW_TIMEOUT="$window_timeout" \
         python3 "$LIB/replay.py" --app "$filter" \
         "$SESSION_DIR/last.toml"
 }
@@ -1219,7 +1228,7 @@ cmd_install() {
     # navegador saiu junto com o writer que ela existia pra decidir; esta é
     # só o que sobrou de útil dela.
     local chromium_family_present=0 bin
-    for bin in google-chrome-stable chromium brave vivaldi-stable microsoft-edge-stable; do
+    for bin in google-chrome-stable chromium brave vivaldi-stable microsoft-edge-stable helium-browser; do
         command -v "$bin" >/dev/null 2>&1 && { chromium_family_present=1; break; }
     done
     if (( ! listed )); then

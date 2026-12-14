@@ -42,13 +42,14 @@ def _read_capped(path: Path) -> str:
 # O replay deixa estes restaurarem as próprias janelas e abas (DESIGN.md §5),
 # então a linha de detalhe pode dizer isso sem inventar nada.
 BROWSER_CLASSES = {"chromium", "google-chrome", "brave-browser",
-                   "vivaldi-stable", "firefox", "microsoft-edge"}
+                   "vivaldi-stable", "helium", "firefox", "microsoft-edge"}
 
 FRIENDLY = {
     "foot": "Foot", "Alacritty": "Alacritty", "kitty": "Kitty",
     "com.mitchellh.ghostty": "Ghostty",
     "chromium": "Chromium", "google-chrome": "Google Chrome",
     "brave-browser": "Brave", "firefox": "Firefox", "vivaldi-stable": "Vivaldi",
+    "helium": "Helium",
     "org.gnome.Nautilus": "Files", "md.obsidian.Obsidian": "Obsidian",
     "code": "VS Code", "org.telegram.desktop": "Telegram",
 }
