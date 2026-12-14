@@ -210,17 +210,28 @@ if [[ "$NAME" == "last" && "${OMASESSION_BROWSER_REPAIR:-true}" != "false" ]]; t
     fi
 fi
 
-# Temporary windows that relaunch to nothing useful: omasnap's screenshot
-# preview and a nested Hyprland's window (aquamarine). Filtered out of the one
-# reading that the guard, the capture and the titles all use, so they still
-# agree on what is on screen.
+# Exclude temporary windows before the guard, capture and title sidecar share
+# this client list. Omarchy's menu terminal is temporary too: opening it again
+# would rerun its command.
 if ! clients="$(jq '
-        ["omasnap", "aquamarine"] as $temporary
+        ["omasnap", "aquamarine", "org.omarchy.terminal"] as $temporary
         | map(select(((.class // "") as $c | $temporary | index([$c])) == null
                      and ((.initialClass // "") as $c | $temporary | index([$c])) == null))
         ' <<<"$clients")"; then
     err "cannot filter hyprctl clients -- session left untouched"
     exit 3
+fi
+
+# Presenting a Ghostty surface can switch tabs or move focus. Only an
+# explicitly requested save may do it. The answer belongs to this capture.
+unset OMASESSION_GHOSTTY_SURFACE_MAP
+if [[ "${OMASESSION_GHOSTTY_SURFACES:-false}" == "all" ]]; then
+    if surface_map="$(timeout --kill-after=5 20 \
+        python3 "${BASH_SOURCE[0]%/*}/ghostty_surfaces.py" map <<<"$clients")"; then
+        export OMASESSION_GHOSTTY_SURFACE_MAP="$surface_map"
+    else
+        err "could not match Ghostty surfaces -- some window directories may be missing"
+    fi
 fi
 
 # Special workspaces (scratchpad) have negative ids and are excluded here, as
@@ -432,7 +443,7 @@ jq --arg when "$(date -u +%FT%TZ)" --arg gen "$GENERATION" \
     windows: [ .[]
         | select(.mapped) | select(.workspace.id > 0)
         | . as $w
-        | {class, title, pid,
+        | {class, title, pid, address,
            workspace: .workspace.id,
            monitor: .monitor,
            monitorName: (($mons[]? | select(.id == $w.monitor) | .name) // null),

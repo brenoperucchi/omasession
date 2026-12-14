@@ -54,6 +54,13 @@ Ghostty, foot, kitty and Alacritty reopen in the directory they were in. A
 terminal attached to tmux reattaches to that same session instead of
 opening a bare shell ([`docs/plans/005`](docs/plans/005-tmux-session-recovery.md)).
 
+When Ghostty serves several windows from one process, save a named layout
+with `OMASESSION_GHOSTTY_SURFACES=all $OMASESSION save ghostty-work` to match its
+shells to their windows. The lookup can select a tab or split and temporarily
+move focus. Automatic snapshots leave focus alone. If OmaSession cannot
+identify a window's shell, it leaves the working directory out of that window's
+saved command.
+
 A terminal can also come back running the program it had in the foreground.
 Only the programs you list are relaunched, since rerunning whatever was in
 front could repeat a build or a delete:
@@ -69,16 +76,18 @@ windows, each program goes to the window whose title names it.
 
 ### Browsers
 
-Chromium, Google Chrome, Brave and Vivaldi reopen their own windows and tabs
-through their crash recovery. The session file survives the reboot intact.
-What stops the browser from restoring it is one line in its profile,
+Chromium, Google Chrome, Brave, Vivaldi and Helium reopen their own windows
+and tabs through their crash recovery. The session file survives the reboot
+intact. What stops the browser from restoring it is one line in its profile,
 `exit_type = "Crashed"`, written when the session teardown kills it.
 OmaSession sets it back to `"Normal"` before launching the browser, so no
 pre-shutdown hook is needed: 3 of 3 tabs came back with it, 0 of 3 without,
 on Chromium and Chrome ([`docs/plans/001`](docs/plans/001-RESULTADO.md)).
 
 - **Every profile.** The save records which profiles were open, and restore
-  launches each one with `--profile-directory`.
+  launches each one with `--profile-directory`. Helium uses its own profile
+  selection when the launcher or flags point to a custom profile or when
+  OmaSession cannot verify the default profile.
 - **Web apps.** A window opened with `--app=URL`, Omarchy's web apps
   included, reopens as the same app on the same profile. The URL comes from
   the window class or its desktop entry, and the browser from the window's
@@ -287,6 +296,7 @@ $OMASESSION config set browserRepairChrome true # include Chrome in that repair
 $OMASESSION config set appRestoreGhostty true  # include Ghostty in the login restore
 $OMASESSION config set terminalPrograms "nvim,btop" # programs a terminal comes back running
 $OMASESSION config set restoreOrder auto       # slot order only with window_slot_order(); true/false force it
+$OMASESSION config set windowTimeoutSec 30     # how long one app may take to show its window (5-120, default 15)
 ```
 
 ## Remove
@@ -317,7 +327,7 @@ use whichever path it reports. Saved sessions under
 | `lib/session-save.sh`, save and guard | **works**, covered by `test/guard-cases.sh` |
 | `lib/resolve.py`, the application resolver | **works**, 19/19 on a real desktop |
 | Terminal programs | **works** in Ghostty, foot and kitty, across a reboot |
-| Browser profiles and web apps | **works** on Chromium and Chrome in the lab; Brave and Vivaldi not tested there |
+| Browser profiles and web apps | **works** on Chromium and Chrome in the lab; Brave, Vivaldi and Helium not tested there |
 | History and named sessions | **works**, on the snapshot timer |
 | `Panel.qml`, the bar widget | **works**, reads `status --json`, `list` and `layout` live |
 | `bin/omasession`, the CLI | **works**, exercised end to end in the lab |
