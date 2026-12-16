@@ -20,7 +20,9 @@ fallback and cannot prove which identical window is which.
 - Uniform, symmetric inner gaps and borders compatible with the snapshot.
 - A complete rectangular partition of 2–64 saved tiles. A tab group is one
   tile: every member is on the workspace, and no extra tile is. The snapshot
-  records the tab order and which tab is in front.
+  records the tab order, which tab is in front, and the group bar inset at
+  save time. The split is rebuilt from that saved inset. The check afterwards
+  uses the inset that is on now, which may be a different height or off.
 - No fullscreen, hidden or pinned participating windows. A group the snapshot
   does not record is left unchanged.
 

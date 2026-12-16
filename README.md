@@ -116,8 +116,10 @@ the monitor they were on.
 restore rebuilds the saved split directions and proportions and then checks
 the resulting tiles. A Hyprland tab group is one of those tiles: the windows
 in it are saved in tab order and put back into that group, with the same tab
-in front, before the splits are rebuilt. A workspace with missing or extra
-tiles, unsupported settings or geometry that doesn't fit is skipped with a
+in front, before the splits are rebuilt. The split uses the group bar inset
+from the snapshot; the check uses the inset that is on now. A workspace with
+missing or extra tiles, unsupported settings or geometry that doesn't fit is
+skipped with a
 diagnostic. An app-only restore can't rebuild just one app's part of a mixed
 layout. See [`docs/tiled-layout.md`](docs/tiled-layout.md).
 

@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import groups as G
 import replay as P
 import tiled_layout as T
 
@@ -191,10 +192,11 @@ class Reconstruction(unittest.TestCase):
         # Default Hyprland groupbar reserves 21px on top (2 + 3 + 0 + 14 + 2),
         # shifting the grouped tile's client box down and shortening its height.
         self.options["group:groupbar:enabled"] = {"bool": True}
-        self.specs[0].update(position=[7, 28], size=[46, 65], group=1, group_index=1, group_active=True)
+        self.specs[0].update(position=[7, 28], size=[46, 65], group=1, group_index=1,
+                             group_active=True, group_bar=21)
         self.specs.append({
             "workspace": "9", "position": [7, 28], "size": [46, 65], "monitor": "DP-1",
-            "_restored_address": "0xc", "group": 1, "group_index": 2,
+            "_restored_address": "0xc", "group": 1, "group_index": 2, "group_bar": 21,
         })
         self.data["clients"][0].update(at=[7, 28], size=[46, 65], grouped=["0xa", "0xc"])
         self.data["clients"].append({
@@ -208,10 +210,11 @@ class Reconstruction(unittest.TestCase):
         # Stacked groupbar with 2 tabs reserves (2 + 3 + 0 + 14) * 2 + 2 = 40px.
         self.options["group:groupbar:enabled"] = {"bool": True}
         self.options["group:groupbar:stacked"] = {"bool": True}
-        self.specs[0].update(position=[7, 47], size=[46, 46], group=1, group_index=1, group_active=True)
+        self.specs[0].update(position=[7, 47], size=[46, 46], group=1, group_index=1,
+                             group_active=True, group_bar=40)
         self.specs.append({
             "workspace": "9", "position": [7, 47], "size": [46, 46], "monitor": "DP-1",
-            "_restored_address": "0xc", "group": 1, "group_index": 2,
+            "_restored_address": "0xc", "group": 1, "group_index": 2, "group_bar": 40,
         })
         self.data["clients"][0].update(at=[7, 47], size=[46, 46], grouped=["0xa", "0xc"])
         self.data["clients"].append({
@@ -220,6 +223,25 @@ class Reconstruction(unittest.TestCase):
         })
         result = self.run_restore()
         self.assertEqual((result.restored, result.skipped, result.failed), (3, 0, 0))
+
+    def test_a_split_saved_without_a_group_bar_keeps_its_ratio_when_the_bar_is_on(self):
+        # Saved client boxes are the full tiles. The live bar shortens only the
+        # group, and the check adds that live inset back before comparing.
+        self.options["group:groupbar:enabled"] = {"bool": True}
+        self.specs[0].update(group=1, group_index=1, group_active=True)
+        self.specs.append({
+            "workspace": "9", "position": [7, 7], "size": [46, 86], "monitor": "DP-1",
+            "_restored_address": "0xc", "group": 1, "group_index": 2,
+        })
+        self.data["clients"][0].update(at=[7, 28], size=[46, 65], grouped=["0xa", "0xc"])
+        self.data["clients"].append({
+            "address": "0xc", "workspace": {"id": 9}, "mapped": True, "floating": False,
+            "at": [7, 28], "size": [46, 65], "grouped": ["0xa", "0xc"],
+        })
+        result = self.run_restore()
+        self.assertEqual((result.restored, result.skipped, result.failed), (3, 0, 0))
+        script = self.hypr.call_args.args[0]
+        self.assertIn("splitratio 1.200000000 exact", script)
 
     def test_a_locked_group_is_not_unlocked_during_cleanup(self):
         self.specs.append({
@@ -351,6 +373,19 @@ class ReplayAssociation(unittest.TestCase):
         specs = [{"app_id": "chromium", "workspace": "2", "title": "A"}]
         targets = P.browser_targets("chromium", specs, [{"class": "chromium", "workspace": 2, "title": "B"}])
         self.assertNotIn("_spec", targets[0])
+
+    def test_a_failed_group_sets_partial_restore_exit_status(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "last.toml"
+            path.touch()
+            specs = [{"app_id": "foot", "workspace": "9"}]
+            with patch.object(sys, "argv", ["replay.py", str(path)]), \
+                 patch.object(P, "load_pair", return_value=(specs, [], path)), \
+                 patch.object(P, "mapped", return_value=[]), \
+                 patch.object(P, "restore", return_value=True), \
+                 patch.object(P, "restore_groups", return_value=G.GroupResult(planned=1, restored=0)), \
+                 patch.object(P, "restore_tiled", return_value=T.LayoutResult()):
+                self.assertEqual(P.main(), 2)
 
     def test_layout_failure_sets_partial_restore_exit_status(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -82,6 +82,19 @@ QUIET_AGENT_REASONS = {"pane is at the shell prompt",
                        "foreground program is not a program we resume"}
 
 
+def group_bar_inset(count: int) -> float:
+    """Pixels the group bar reserved above a group of this many windows.
+
+    A failure here leaves the inset unrecorded. The split then treats the
+    saved client box as the whole tile.
+    """
+    try:
+        import tiled_layout
+        return tiled_layout.groupbar_top(tiled_layout.groupbar_config(), count)
+    except (OSError, ValueError, TypeError, json.JSONDecodeError, subprocess.SubprocessError):
+        return 0.0
+
+
 def allowed_programs() -> set[str]:
     """terminalPrograms config, passed in by `omasession save` as a comma list."""
     raw = os.environ.get("OMASESSION_TERMINAL_PROGRAMS", "")
@@ -188,7 +201,8 @@ def capture(name: str = "last", clients: object | None = None) -> str:
     grouped = [c["address"] for c in windows
                if isinstance(c.get("address"), str) and isinstance(c.get("grouped"), list)
                and len(c["grouped"]) >= 2]
-    group_fields = groups.membership(windows, groups.read_state(grouped, replay.lua))
+    group_fields = groups.membership(windows, groups.read_state(grouped, replay.lua),
+                                     bar_top=group_bar_inset)
     profiles = {app: ",".join(replay.last_active_profiles(app))
                 for app in replay.BROWSERS
                 if any(c.get("class") == app for c in windows)

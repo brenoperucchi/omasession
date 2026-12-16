@@ -1482,7 +1482,7 @@ def main() -> int:
         place_staged()
     # Groups collapse several windows into one tile, so they have to exist
     # before the split tree is rebuilt from those tiles.
-    restore_groups(windows, hypr, lua, all_specs=all_windows)
+    grouped = restore_groups(windows, hypr, lua, all_specs=all_windows)
     # Retain excluded apps on affected desks for the completeness check. An
     # app-only restore must not stretch half of a saved layout over the desk
     # just because its other apps have not been opened yet.
@@ -1500,7 +1500,7 @@ def main() -> int:
     for c in sorted(on_screen, key=lambda c: (c["workspace"]["id"], c["class"])):
         w, h = c["size"]
         print(f"  ws{c['workspace']['id']}  {c['class']}  {w}x{h}  float={c['floating']}")
-    return 0 if ok == len(windows) and not layout.failed else 2
+    return 0 if ok == len(windows) and not layout.failed and grouped.restored == grouped.planned else 2
 
 
 _log: restore_log.RestoreLog | None = None

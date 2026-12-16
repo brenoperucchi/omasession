@@ -28,6 +28,14 @@ class GroupPlan:
     fullscreen: bool
 
 
+@dataclass(frozen=True)
+class GroupResult:
+    """How many groups were requested, and how many the compositor confirmed."""
+
+    planned: int = 0
+    restored: int = 0
+
+
 def _group_id(spec: dict) -> int | None:
     gid = spec.get("group")
     if isinstance(gid, bool) or not isinstance(gid, int) or gid <= 0:
@@ -87,7 +95,7 @@ def read_state(addresses: list[str], encode) -> dict[str, tuple[str, bool]]:
     return found
 
 
-def membership(clients: list[dict], state: dict[str, tuple[str, bool]]) -> dict[str, dict]:
+def membership(clients: list[dict], state: dict[str, tuple[str, bool]], bar_top=None) -> dict[str, dict]:
     """Saved fields per window address. Ungrouped windows are absent."""
     clusters: dict[tuple[str, ...], list[dict]] = {}
     for client in clients:
@@ -144,39 +152,53 @@ def membership(clients: list[dict], state: dict[str, tuple[str, bool]]) -> dict[
             fronts = shown if len(shown) == 1 else []
         front = fronts[0] if fronts else min(present, key=lambda addr: fields[addr]["group_index"])
         locked = any(state.get(addr, ("", False))[1] for addr in present)
+        inset = bar_top(len(present)) if bar_top is not None else 0
+        pixels = int(round(inset)) if isinstance(inset, (int, float)) and not isinstance(inset, bool) else 0
         for addr in present:
             if addr == front:
                 fields[addr]["group_active"] = True
             if locked:
                 fields[addr]["group_locked"] = True
+            if pixels > 0:
+                fields[addr]["group_bar"] = pixels
     return fields
 
 
-def plans(specs: list[dict], all_specs: list[dict] | None = None) -> list[GroupPlan]:
-    """Groups with at least two windows that actually came back.
+def _restored(spec: dict) -> str | None:
+    addr = spec.get("_restored_address")
+    if isinstance(addr, str) and addr:
+        return addr
+    return None
 
-    When `all_specs` is given (such as an app-only or policy-filtered restore),
-    any group that has a saved member omitted from `specs` is skipped so an
-    existing mixed-app live group is not torn down.
+
+def plans(specs: list[dict], all_specs: list[dict] | None = None) -> list[GroupPlan]:
+    """Groups whose every saved member came back.
+
+    A member that was not restored, or that an app-only restore left out, blocks
+    the whole group. Moving the members that did come back would pull them out
+    of whatever live group still holds the one that did not.
     """
-    excluded_groups: set[tuple[str, int]] = set()
-    if all_specs is not None:
-        included_ids = {id(spec) for spec in specs}
-        for spec in all_specs:
-            if id(spec) in included_ids:
-                continue
-            gid = _group_id(spec)
-            if gid is not None:
-                excluded_groups.add((str(spec.get("workspace", "1")), gid))
+    blocked: set[tuple[str, int]] = set()
+    known = all_specs if all_specs is not None else specs
+    included_ids = {id(spec) for spec in specs} if all_specs is not None else None
+    for spec in known:
+        gid = _group_id(spec)
+        if gid is None:
+            continue
+        key = (str(spec.get("workspace", "1")), gid)
+        if included_ids is not None and id(spec) not in included_ids:
+            blocked.add(key)
+        elif _restored(spec) is None:
+            blocked.add(key)
 
     buckets: dict[tuple[str, int], dict[str, dict]] = defaultdict(dict)
     for spec in specs:
         gid = _group_id(spec)
-        addr = spec.get("_restored_address")
-        if gid is None or not isinstance(addr, str) or not addr:
+        addr = _restored(spec)
+        if gid is None or addr is None:
             continue
         key = (str(spec.get("workspace", "1")), gid)
-        if key in excluded_groups:
+        if key in blocked:
             continue
         buckets[key].setdefault(addr, spec)
 
@@ -256,9 +278,20 @@ def drawn_windows(windows: list[dict]) -> list[tuple[dict, list[dict]]]:
 
 
 def script(planned: list[GroupPlan], encode) -> str:
-    """One Lua call that rebuilds every group and then returns focus."""
+    """One Lua call that rebuilds every group and then returns focus.
+
+    A live group is only taken apart when every one of its windows is in the
+    restore plan. `group.toggle` on a grouped window dissolves the whole group,
+    so a tab that cannot be removed is left where it is.
+    """
     calls = []
+    allowed_selectors = []
+    seen: set[str] = set()
     for plan in planned:
+        for addr in plan.addresses:
+            if addr not in seen:
+                seen.add(addr)
+                allowed_selectors.append(encode(f"address:{addr}"))
         want = "{" + ",".join(encode(f"address:{addr}") for addr in plan.addresses) + "}"
         calls.append(
             "step(function() apply("
@@ -267,6 +300,7 @@ def script(planned: list[GroupPlan], encode) -> str:
             f"{'true' if plan.fullscreen else 'false'}) end)"
         )
     body = " ".join(calls)
+    allowed = "{" + ",".join(allowed_selectors) + "}"
     return f"""
 local function run(d)
   local r = hl.dispatch(d)
@@ -274,6 +308,11 @@ local function run(d)
 end
 local function address(w)
   return w and tostring(w.address) or ''
+end
+local allowed = {{}}
+for _, sel in ipairs({allowed}) do
+  local window = hl.get_window(sel)
+  if window ~= nil then allowed[address(window)] = true end
 end
 local function matches(group, want, active, locked)
   if group == nil or group.size ~= #want then return false end
@@ -290,25 +329,43 @@ local function ensure_fullscreen(sel)
     run(hl.dsp.window.fullscreen_state({{window = sel, internal = 2, client = 2}}))
   end
 end
-local function apply(want, active, locked, fullscreen)
-  local function ungroup(sel)
-    local window = hl.get_window(sel)
-    if window == nil or window.group == nil then return end
-    local group = window.group
-    if group.size ~= nil and group.size > 1 then
-      pcall(function() group:remove(window) end)
-    else
-      run(hl.dsp.group.toggle({{window = sel}}))
-    end
-    window = hl.get_window(sel)
-    if window ~= nil and window.group ~= nil then
-      run(hl.dsp.group.toggle({{window = sel}}))
-    end
+local function outsiders(window)
+  local group = window.group
+  if group == nil or group.size == nil or group.size <= 1 then return false end
+  if group.members == nil then return true end
+  for i = 1, group.size do
+    if not allowed[address(group.members[i])] then return true end
   end
-  local head = hl.get_window(want[1])
-  if head ~= nil and matches(head.group, want, active, locked) then
+  return false
+end
+local function ungroup(sel)
+  local window = hl.get_window(sel)
+  if window == nil or window.group == nil then return end
+  local group = window.group
+  if group.size ~= nil and group.size > 1 then
+    local removed = pcall(function() group:remove(window) end)
+    window = hl.get_window(sel)
+    if not removed or (window ~= nil and window.group ~= nil) then
+      error('could not remove a tab; left its group together')
+    end
+    return
+  end
+  run(hl.dsp.group.toggle({{window = sel}}))
+end
+local function apply(want, active, locked, fullscreen)
+  local present = {{}}
+  for _, sel in ipairs(want) do
+    local window = hl.get_window(sel)
+    if window == nil then error('saved group member is missing') end
+    present[#present + 1] = window
+  end
+  local head = present[1]
+  if matches(head.group, want, active, locked) then
     if fullscreen then ensure_fullscreen(want[active]) end
     return
+  end
+  for _, window in ipairs(present) do
+    if outsiders(window) then error('live group has a window outside the restore plan') end
   end
   for _, sel in ipairs(want) do
     local window = hl.get_window(sel)
@@ -371,33 +428,31 @@ return '{PARTIAL}:' .. tostring(succeeded) .. ': ' .. table.concat(errs, '; ')
 """
 
 
-def restore(specs: list[dict], hypr, encode, all_specs: list[dict] | None = None) -> int:
-    """Rebuild saved groups. Returns how many were confirmed.
+def restore(specs: list[dict], hypr, encode, all_specs: list[dict] | None = None) -> GroupResult:
+    """Rebuild saved groups.
 
-    A compositor failure is printed and otherwise ignored: the windows are
-    already placed, and the tiled rebuild will skip a workspace whose groups
-    did not come back.
+    A miss is reported and counted. The caller turns any shortfall into a
+    partial restore, including when the group was the only tile and there was
+    no split left to rebuild.
     """
     planned = plans(specs, all_specs=all_specs)
     if not planned:
-        return 0
+        return GroupResult()
     try:
         response = hypr(script(planned, encode)).strip()
     except (OSError, subprocess.SubprocessError) as exc:
-        print(f"[groups] {exc}")
-        return 0
+        print(f"! [groups] {exc}")
+        return GroupResult(len(planned), 0)
     if response == SUCCESS:
         print(f"[groups] restored {len(planned)} tab group(s)")
-        return len(planned)
+        return GroupResult(len(planned), len(planned))
+    detail = response or "compositor did not confirm the groups"
+    done = 0
     if response.startswith(PARTIAL + ":"):
         rest = response[len(PARTIAL) + 1:]
         count_text, _, detail = rest.partition(": ")
         if count_text.isdigit():
             done = int(count_text)
-            if done > 0:
-                print(f"[groups] restored {done}/{len(planned)} tab group(s): {detail}")
-                return done
-            print(f"[groups] {detail or 'compositor did not confirm the groups'}")
-            return 0
-    print(f"[groups] {response or 'compositor did not confirm the groups'}")
-    return 0
+        detail = detail or "compositor did not confirm the groups"
+    print(f"! [groups] restored {done}/{len(planned)} tab group(s): {detail}")
+    return GroupResult(len(planned), done)

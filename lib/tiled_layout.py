@@ -193,6 +193,18 @@ def groupbar_top(config, member_count):
     return max(0.0, bars + config["upper_gap"])
 
 
+def saved_bar(spec) -> float:
+    """Group bar inset recorded with the snapshot, in pixels.
+
+    The live bar can be a different height, or off. The split is rebuilt from
+    the saved inset; verification uses whatever is on now.
+    """
+    value = spec.get("group_bar", 0)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        return 0.0
+    return float(value)
+
+
 def rectangle(position, size, pad, top_extra=0.0):
     x, y = position
     width, height = size
@@ -290,8 +302,7 @@ def restore_tiled(specs, hypr, encode):
             if not groups_match(tiled, {w["_restored_address"] for w in reps}, members):
                 raise ValueError("grouped windows do not match the snapshot")
             items = [{"address": w["_restored_address"],
-                      "rect": rectangle(w["position"], w["size"], pad,
-                                        groupbar_top(bar_cfg, len(members.get(w["_restored_address"], ()))))}
+                      "rect": rectangle(w["position"], w["size"], pad, saved_bar(w))}
                      for w in reps]
             tree = split_tree(items)
             monitor = windows[0].get("monitor")

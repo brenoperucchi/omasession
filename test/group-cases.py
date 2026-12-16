@@ -46,6 +46,12 @@ class MembershipCases(unittest.TestCase):
         self.assertTrue(saved["0xa"]["group_locked"])
         self.assertTrue(saved["0xb"]["group_locked"])
 
+    def test_the_group_bar_inset_is_saved_on_every_member(self) -> None:
+        clients = [client("0xa", ["0xa", "0xb"], visible=True), client("0xb", ["0xa", "0xb"])]
+        saved = groups.membership(clients, {}, bar_top=lambda count: 21 if count == 2 else 0)
+        self.assertEqual(saved["0xa"]["group_bar"], 21)
+        self.assertEqual(saved["0xb"]["group_bar"], 21)
+
     def test_without_a_compositor_answer_the_visible_tab_is_in_front(self) -> None:
         clients = [client("0xa", ["0xa", "0xb"]), client("0xb", ["0xa", "0xb"], visible=True)]
         saved = groups.membership(clients, {})
@@ -92,10 +98,11 @@ class PlanCases(unittest.TestCase):
             {"workspace": "1", "_restored_address": "0xc"},
             {"workspace": "1", "group": 1, "group_index": 3},
         ]
-        planned = groups.plans(specs)
+        planned = groups.plans(specs[:-1])
         self.assertEqual(len(planned), 1)
         self.assertEqual(planned[0].addresses, ("0xa", "0xb"))
         self.assertEqual(planned[0].active_index, 2)
+        self.assertEqual(groups.plans(specs), [])
 
     def test_one_survivor_is_not_forced_into_a_group(self) -> None:
         specs = [{"workspace": "1", "group": 1, "group_index": 1, "group_active": True,
@@ -142,6 +149,9 @@ class ScriptCases(unittest.TestCase):
         self.assertIn(", 2, true, false)", text)
         self.assertIn(groups.SUCCESS, text)
         self.assertIn("group:remove(window)", text)
+        self.assertIn("could not remove a tab; left its group together", text)
+        self.assertIn("live group has a window outside the restore plan", text)
+        self.assertIn("saved group member is missing", text)
         self.assertIn("target.group.current", text)
 
     def test_a_confirmed_script_is_a_restored_group(self) -> None:
@@ -150,9 +160,9 @@ class ScriptCases(unittest.TestCase):
             {"group": 1, "group_index": 2, "group_active": True, "_restored_address": "0xb"},
         ]
         hypr = Mock(return_value=groups.SUCCESS + "\n")
-        self.assertEqual(groups.restore(specs, hypr, replay.lua), 1)
+        self.assertEqual(groups.restore(specs, hypr, replay.lua), groups.GroupResult(1, 1))
         hypr.return_value = "omasession-groups-error: nope"
-        self.assertEqual(groups.restore(specs, hypr, replay.lua), 0)
+        self.assertEqual(groups.restore(specs, hypr, replay.lua), groups.GroupResult(1, 0))
 
     def test_partial_script_confirmation_returns_confirmed_count(self) -> None:
         specs = [
@@ -162,7 +172,7 @@ class ScriptCases(unittest.TestCase):
             {"workspace": "2", "group": 2, "group_index": 2, "_restored_address": "0xd"},
         ]
         hypr = Mock(return_value=f"{groups.PARTIAL}:1: missing group window\n")
-        self.assertEqual(groups.restore(specs, hypr, replay.lua), 1)
+        self.assertEqual(groups.restore(specs, hypr, replay.lua), groups.GroupResult(2, 1))
         self.assertEqual(hypr.call_args.args[0].count("step(function() apply("), 2)
 
 
