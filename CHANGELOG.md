@@ -4,6 +4,14 @@ User-visible changes to OmaSession are recorded here. Marketplace verification
 is a separate process tied to the exact repository commit in its verification
 request.
 
+## 0.6.7 (2026-12-17)
+
+- Hyprland tab groups come back as one tile. A snapshot records each group's tab order, the front tab, and whether the group is locked. Restore rebuilds the group before the Dwindle splits, so the group counts as a single tile. When the live tabs already match, restore only selects the saved tab and sets the lock, and tabs in a different order are put back in the saved order. If a live group holds a window outside the restore, the group stays together and the restore reports a partial result. Thanks to [Eric Eilebrecht](https://github.com/ericeil). [PR #24](https://github.com/brenoperucchi/omasession/pull/24)
+
+- The README is shorter and leads with the support table. Install, usage, and restore details have their own guides under `docs/`.
+
+Thanks also to [Rima Sayan](https://github.com/rima-sayan) and [Pier Carlo Cadoppi](https://github.com/cad0p) for their work in 0.6.6.
+
 ## 0.6.6 (2026-12-13)
 
 - Omarchy's floating menu terminals are skipped on save and restore, including in older snapshots. An update or installer left open at shutdown no longer runs again during session restore. Thanks to [Pier Carlo Cadoppi](https://github.com/cad0p) for the report. [Issue #22](https://github.com/brenoperucchi/omasession/issues/22) · [PR #23](https://github.com/brenoperucchi/omasession/pull/23)
