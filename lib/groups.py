@@ -7,6 +7,13 @@ the windows it actually got back.
 
 `group.toggle` on a member destroys the whole group. Creating one is a
 toggle on an ungrouped window, then `HL.Group:add` at a 1-based index.
+`hl.dsp.group.lock` is Hyprland's global group lock. The lock stored on a
+tab is the per-group one, set with `group.lock_active` on the focused window.
+
+When the live tabs are already in the saved order, restore selects the front
+tab and sets that per-group lock without removing anyone. A rebuild Hyprland
+rejects leaves the existing group together: the global lock allows
+`group:remove` and then refuses `group:add`.
 """
 
 from __future__ import annotations
@@ -281,8 +288,11 @@ def script(planned: list[GroupPlan], encode) -> str:
     """One Lua call that rebuilds every group and then returns focus.
 
     A live group is only taken apart when every one of its windows is in the
-    restore plan. `group.toggle` on a grouped window dissolves the whole group,
-    so a tab that cannot be removed is left where it is.
+    restore plan. Tabs already in the saved order are not taken apart: the
+    front tab and the per-group lock are updated in place. `group.toggle` on
+    a grouped window dissolves the whole group, so a tab that cannot be
+    removed is left where it is, and a rebuild Hyprland will reject is not
+    started.
     """
     calls = []
     allowed_selectors = []
@@ -314,14 +324,39 @@ for _, sel in ipairs({allowed}) do
   local window = hl.get_window(sel)
   if window ~= nil then allowed[address(window)] = true end
 end
-local function matches(group, want, active, locked)
+local function flag(value)
+  return value and true or false
+end
+local function members_match(group, want)
   if group == nil or group.size ~= #want then return false end
   for i, sel in ipairs(want) do
     local member = group.members[i]
     local window = hl.get_window(sel)
     if address(member) == '' or address(member) ~= address(window) then return false end
   end
-  return group.current_index == active and (group.locked and true or false) == locked
+  return true
+end
+local function matches(group, want, active, locked)
+  return members_match(group, want) and group.current_index == active and flag(group.locked) == locked
+end
+local function member_index(group, sel)
+  local window = hl.get_window(sel)
+  if group == nil or window == nil or group.members == nil then return nil end
+  local want_addr = address(window)
+  for i = 1, group.size do
+    if address(group.members[i]) == want_addr then return i end
+  end
+  return nil
+end
+local function same_members(group, want)
+  if group == nil or group.size ~= #want then return false end
+  local seen = {{}}
+  for _, sel in ipairs(want) do
+    local at = member_index(group, sel)
+    if at == nil or seen[at] then return false end
+    seen[at] = true
+  end
+  return true
 end
 local function ensure_fullscreen(sel)
   local window = hl.get_window(sel)
@@ -338,6 +373,68 @@ local function outsiders(window)
   end
   return false
 end
+local function global_lock_blocks_add()
+  -- moveoutofgroup checks the global lock before it looks at a window, and
+  -- with no window it changes nothing. binds.ignore_group_lock skips that
+  -- check, so a clear result there is not proof that group:add will work.
+  local ok, result = pcall(function()
+    return hl.dispatch(hl.dsp.window.move({{out_of_group = true}}))
+  end)
+  if not ok or type(result) ~= 'table' or result.ok then return false end
+  return string.find(tostring(result.error or ''), 'Groups locked', 1, true) ~= nil
+end
+local function ignore_group_lock()
+  local ok, value = pcall(hl.get_config, 'binds.ignore_group_lock')
+  return ok and (value == true or value == 1)
+end
+local function select_tab(want, active, locked, fullscreen)
+  local head = hl.get_window(want[1])
+  local group = head and head.group
+  if group == nil or not members_match(group, want) then
+    error('group membership changed before the tab could be selected')
+  end
+  if group.current_index ~= active then
+    run(hl.dsp.group.active({{index = active, window = want[1]}}))
+  end
+  head = hl.get_window(want[1])
+  group = head and head.group
+  if group == nil or not members_match(group, want) then
+    error('could not update the active tab or group lock; left the group together')
+  end
+  if flag(group.locked) ~= locked then
+    -- lock_active follows the focused window and ignores a window field.
+    run(hl.dsp.focus({{window = want[active]}}))
+    run(hl.dsp.group.lock_active({{action = locked and 'on' or 'off'}}))
+  end
+  if fullscreen then ensure_fullscreen(want[active]) end
+  head = hl.get_window(want[1])
+  if head == nil or not matches(head.group, want, active, locked) then
+    error('could not update the active tab or group lock; left the group together')
+  end
+end
+local function reorder(want)
+  for target = 1, #want - 1 do
+    local spins = 0
+    while true do
+      local head = hl.get_window(want[1])
+      local group = head and head.group
+      if group == nil then error('group vanished while reordering') end
+      local at = member_index(group, want[target])
+      if at == nil then error('tab left the group while reordering') end
+      if at == target then break end
+      run(hl.dsp.group.active({{index = at, window = want[1]}}))
+      run(hl.dsp.focus({{window = want[target]}}))
+      -- swap wraps at the ends, so only step toward the saved index.
+      if at > target then
+        run(hl.dsp.group.move_window({{forward = false}}))
+      else
+        run(hl.dsp.group.move_window({{forward = true}}))
+      end
+      spins = spins + 1
+      if spins > group.size + 1 then error('could not reorder the group') end
+    end
+  end
+end
 local function ungroup(sel)
   local window = hl.get_window(sel)
   if window == nil or window.group == nil then return end
@@ -352,6 +449,106 @@ local function ungroup(sel)
   end
   run(hl.dsp.group.toggle({{window = sel}}))
 end
+local function destroy_created(sel)
+  local window = hl.get_window(sel)
+  if window ~= nil and window.group ~= nil then
+    run(hl.dsp.group.toggle({{window = sel}}))
+  end
+end
+local function clear_fullscreen(want)
+  for _, sel in ipairs(want) do
+    local window = hl.get_window(sel)
+    if window ~= nil and window.fullscreen ~= nil and window.fullscreen ~= 0 then
+      run(hl.dsp.window.fullscreen_state({{window = sel, internal = 0, client = 0}}))
+    end
+  end
+end
+local function joined(group, window)
+  if group == nil or window == nil then return false end
+  for i = 1, group.size do
+    if address(group.members[i]) == address(window) then return true end
+  end
+  return false
+end
+local function ensure_add_accepted(group, sel)
+  if group.locked or group.denied then
+    error('Hyprland rejected the group change; left its group together')
+  end
+  local window = hl.get_window(sel)
+  if window == nil then error('missing group window') end
+  if window.group == group then return end
+  if window.group ~= nil and (window.group.locked or window.group.denied) then
+    error('Hyprland rejected the group change; left its group together')
+  end
+  if global_lock_blocks_add() then
+    error('Hyprland rejected the group change; left its group together')
+  end
+  -- A multi-tab source is pulled in whole by group:add. Probe only when the
+  -- global lock is hidden or the window is not already in such a group:
+  -- a refused add leaves the live group as it was.
+  local source_is_group = window.group ~= nil and window.group.size ~= nil and window.group.size > 1
+  if source_is_group and not ignore_group_lock() then return end
+  local added = pcall(function() group:add(window) end)
+  local again = hl.get_window(sel)
+  if not added or not joined(group, again) then
+    error('Hyprland rejected the group change; left its group together')
+  end
+end
+local function existing_group(want)
+  for _, sel in ipairs(want) do
+    local window = hl.get_window(sel)
+    if window ~= nil and window.group ~= nil and window.group.size ~= nil and window.group.size > 1 then
+      return window.group
+    end
+  end
+  return nil
+end
+local function contains_all(group, want)
+  for _, sel in ipairs(want) do
+    if member_index(group, sel) == nil then return false end
+  end
+  return true
+end
+local function strip_extras(group, want)
+  local keep = {{}}
+  for _, sel in ipairs(want) do
+    local window = hl.get_window(sel)
+    if window ~= nil then keep[address(window)] = true end
+  end
+  local extras = {{}}
+  for i = 1, group.size do
+    local member = group.members[i]
+    if not keep[address(member)] then extras[#extras + 1] = member end
+  end
+  for _, member in ipairs(extras) do
+    local removed = pcall(function() group:remove(member) end)
+    local head = hl.get_window(want[1])
+    if not removed or joined(head and head.group, member) then
+      error('could not remove a tab; left its group together')
+    end
+  end
+end
+local function assemble(want, active, locked, fullscreen)
+  run(hl.dsp.group.toggle({{window = want[1]}}))
+  local head = hl.get_window(want[1])
+  local group = head and head.group
+  if group == nil then error('group was not created') end
+  for i = 2, #want do
+    local window = hl.get_window(want[i])
+    if window == nil then
+      destroy_created(want[1])
+      error('missing group window')
+    end
+    local added = pcall(function() group:add(window, i) end)
+    head = hl.get_window(want[1])
+    group = head and head.group
+    if not added or not joined(group, window) then
+      destroy_created(want[1])
+      error('Hyprland rejected the group change; left its group together')
+    end
+  end
+  select_tab(want, active, locked, fullscreen)
+end
 local function apply(want, active, locked, fullscreen)
   local present = {{}}
   for _, sel in ipairs(want) do
@@ -360,46 +557,45 @@ local function apply(want, active, locked, fullscreen)
     present[#present + 1] = window
   end
   local head = present[1]
-  if matches(head.group, want, active, locked) then
-    if fullscreen then ensure_fullscreen(want[active]) end
+  if members_match(head.group, want) then
+    select_tab(want, active, locked, fullscreen)
+    return
+  end
+  if same_members(head.group, want) then
+    reorder(want)
+    select_tab(want, active, locked, fullscreen)
     return
   end
   for _, window in ipairs(present) do
     if outsiders(window) then error('live group has a window outside the restore plan') end
   end
-  for _, sel in ipairs(want) do
-    local window = hl.get_window(sel)
-    if window ~= nil and window.fullscreen ~= nil and window.fullscreen ~= 0 then
-      run(hl.dsp.window.fullscreen_state({{window = sel, internal = 0, client = 0}}))
+  local destination = existing_group(want)
+  if destination ~= nil and contains_all(destination, want) then
+    clear_fullscreen(want)
+    strip_extras(destination, want)
+    head = hl.get_window(want[1])
+    if head == nil or not same_members(head.group, want) then
+      error('could not remove a tab; left its group together')
+    end
+    if not members_match(head.group, want) then reorder(want) end
+    select_tab(want, active, locked, fullscreen)
+    return
+  end
+  if global_lock_blocks_add() then
+    error('Hyprland rejected the group change; left its group together')
+  end
+  if destination ~= nil then
+    for _, sel in ipairs(want) do
+      local window = hl.get_window(sel)
+      if window ~= nil and window.group ~= destination then
+        ensure_add_accepted(destination, sel)
+        break
+      end
     end
   end
+  clear_fullscreen(want)
   for _, sel in ipairs(want) do ungroup(sel) end
-  run(hl.dsp.group.toggle({{window = want[1]}}))
-  head = hl.get_window(want[1])
-  local group = head and head.group
-  if group == nil then error('group was not created') end
-  for i = 2, #want do
-    local window = hl.get_window(want[i])
-    if window == nil then error('missing group window') end
-    group:add(window, i)
-    head = hl.get_window(want[1])
-    group = head and head.group
-    if group == nil then error('group vanished while adding window') end
-  end
-  if group.current_index ~= active then
-    run(hl.dsp.group.active({{index = active, window = want[1]}}))
-  end
-  head = hl.get_window(want[1])
-  group = head and head.group
-  if group == nil then error('group vanished after activating tab') end
-  if locked ~= (group.locked and true or false) then
-    run(hl.dsp.group.lock({{action = locked and 'on' or 'off', window = want[1]}}))
-  end
-  if fullscreen then ensure_fullscreen(want[active]) end
-  head = hl.get_window(want[1])
-  if head == nil or not matches(head.group, want, active, locked) then
-    error('group did not match the snapshot')
-  end
+  assemble(want, active, locked, fullscreen)
 end
 local succeeded = 0
 local errs = {{}}

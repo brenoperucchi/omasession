@@ -185,8 +185,10 @@ class Reconstruction(unittest.TestCase):
         self.assertIn(P.lua("address:0xa"), script)
         self.assertIn(P.lua("address:0xb"), script)
         self.assertNotIn(P.lua("address:0xc"), script)
-        self.assertIn(f'hl.dsp.group.lock({{action="on",window={P.lua("address:0xa")}}})', script)
-        self.assertIn(f'hl.dsp.group.lock({{action="off",window={P.lua("address:0xa")}}})', script)
+        self.assertIn(f'hl.dsp.focus({{window={P.lua("address:0xa")}}})', script)
+        self.assertIn('hl.dsp.group.lock_active({action="on"})', script)
+        self.assertIn('hl.dsp.group.lock_active({action="off"})', script)
+        self.assertNotIn("hl.dsp.group.lock(", script)
 
     def test_a_saved_group_with_groupbar_rebuilds_the_split_tree(self):
         # Default Hyprland groupbar reserves 21px on top (2 + 3 + 0 + 14 + 2),
@@ -256,7 +258,9 @@ class Reconstruction(unittest.TestCase):
         self.data["clients"][0]["grouped"] = ["0xa", "0xc"]
         result = self.run_restore()
         self.assertEqual((result.restored, result.skipped, result.failed), (3, 0, 0))
-        self.assertNotIn("hl.dsp.group.lock", self.hypr.call_args.args[0])
+        script = self.hypr.call_args.args[0]
+        self.assertNotIn("hl.dsp.group.lock_active", script)
+        self.assertNotIn("hl.dsp.group.lock(", script)
 
     def test_a_single_group_workspace_needs_no_split_reconstruction(self):
         self.specs[0].update(group=1, group_index=1, group_active=True)

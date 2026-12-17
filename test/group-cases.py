@@ -154,6 +154,19 @@ class ScriptCases(unittest.TestCase):
         self.assertIn("saved group member is missing", text)
         self.assertIn("target.group.current", text)
 
+    def test_a_matching_group_is_updated_without_removing_tabs(self) -> None:
+        plan = groups.GroupPlan(("0xa", "0xb"), 2, False, False)
+        text = groups.script([plan], replay.lua)
+        apply = text.split("local function apply(", 1)[1]
+        self.assertLess(apply.index("if members_match"), apply.index("ungroup"))
+        self.assertLess(apply.index("select_tab"), apply.index("ungroup"))
+        self.assertIn("hl.dsp.group.lock_active", text)
+        self.assertIn("hl.dsp.group.move_window", text)
+        self.assertIn("out_of_group = true", text)
+        self.assertIn("Hyprland rejected the group change; left its group together", text)
+        self.assertIn("could not update the active tab or group lock; left the group together", text)
+        self.assertNotIn("hl.dsp.group.lock(", text)
+
     def test_a_confirmed_script_is_a_restored_group(self) -> None:
         specs = [
             {"group": 1, "group_index": 1, "_restored_address": "0xa"},

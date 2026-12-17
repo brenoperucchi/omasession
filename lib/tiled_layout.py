@@ -316,6 +316,8 @@ def restore_tiled(specs, hypr, encode):
 
         # Temporarily lock unlocked groups while re-tiling so group:auto_group
         # cannot absorb neighboring tiles when they are unfloated.
+        # group.lock_active is the per-group lock and follows the focused
+        # window. group.lock is Hyprland's global group lock.
         unlocked_reps = [
             rep["_restored_address"] for rep in reps
             if rep["_restored_address"] in members and not any(
@@ -329,13 +331,19 @@ def restore_tiled(specs, hypr, encode):
         commands = []
         if move_monitor:
             commands.append(f'hl.dsp.workspace.move({{workspace={encode(int(ws))},monitor={encode(monitor)}}})')
-        commands += [f'hl.dsp.group.lock({{action="on",window={encode("address:" + addr)}}})' for addr in unlocked_reps]
+        for addr in unlocked_reps:
+            sel = encode("address:" + addr)
+            commands.append(f'hl.dsp.focus({{window={sel}}})')
+            commands.append('hl.dsp.group.lock_active({action="on"})')
         commands += [f'hl.dsp.window.float({{window={encode("address:" + item["address"])},action="on"}})' for item in items]
         commands.append(f'hl.dsp.window.float({{window={encode("address:" + first_leaf(tree))},action="off"}})')
         commands += tree_commands(tree, encode)
         cleanup = ['hl.dsp.layout("preselect none")']
         cleanup += [f'hl.dsp.window.float({{window={encode("address:" + item["address"])},action="off"}})' for item in items]
-        cleanup += [f'hl.dsp.group.lock({{action="off",window={encode("address:" + addr)}}})' for addr in unlocked_reps]
+        for addr in unlocked_reps:
+            sel = encode("address:" + addr)
+            cleanup.append(f'hl.dsp.focus({{window={sel}}})')
+            cleanup.append('hl.dsp.group.lock_active({action="off"})')
         if focused:
             cleanup.append(f'hl.dsp.focus({{window={encode("address:" + focused)}}})')
         elif active_ws is not None:
