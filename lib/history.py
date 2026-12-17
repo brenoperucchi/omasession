@@ -3,9 +3,10 @@
 
 Every published save of `last` is copied to history-<UTC time> when the
 desktop's shape changed -- which windows, on which workspace, in which slot,
-launched how. Titles and geometry are left out of the comparison: a song or a
-page title changes every few seconds and would turn the history into a log of
-nothing. Old copies are thinned so the history reaches back without growing:
+launched how, and which tab group they share. Titles and geometry are left
+out of the comparison: a song or a page title changes every few seconds and
+would turn the history into a log of nothing. Old copies are thinned so the
+history reaches back without growing:
 
     last 15 minutes   every change
     to 2 hours        one per 15 minutes
@@ -57,8 +58,30 @@ def load(path: Path) -> list[dict]:
 
 def shape(windows: list[dict]) -> str:
     """What makes two saves the same desktop, ignoring titles and geometry."""
+    def member_row(w: dict) -> list:
+        return [
+            str(w.get("workspace")), w.get("order", -1), w.get("app_id", ""),
+            w.get("launch_cmd") or "", w.get("group_index") or 0,
+            bool(w.get("group_active")), bool(w.get("group_locked")),
+        ]
+
+    def group_key(w: dict) -> tuple[str, int] | None:
+        gid = w.get("group")
+        if isinstance(gid, int) and not isinstance(gid, bool) and gid > 0:
+            return (str(w.get("workspace")), gid)
+        return None
+
+    # Group numbers are file-local; represent each group by its sorted members
+    # so renumbering groups across restores does not look like a desktop change.
+    by_group: dict[tuple[str, int], list[list]] = {}
+    for w in windows:
+        key = group_key(w)
+        if key is not None:
+            by_group.setdefault(key, []).append(member_row(w))
+    group_sigs = {key: sorted(members) for key, members in by_group.items() if len(members) >= 2}
+
     rows = sorted(
-        (str(w.get("workspace")), w.get("order", -1), w.get("app_id", ""), w.get("launch_cmd") or "")
+        (member_row(w), group_sigs.get(group_key(w), []))
         for w in windows
     )
     return hashlib.sha256(json.dumps(rows).encode()).hexdigest()

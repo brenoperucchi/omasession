@@ -14,7 +14,7 @@ OmaSession reopens your windows after a reboot, logout, or crash and puts them b
 | **Terminal sessions** | tmux, Claude Code | Reattach to tmux and resume Claude Code in a supported single-pane session. |
 | **Terminal programs** | Neovim, btop, and other opt-in programs | Restart the foreground programs you selected. |
 | **Desktop apps** | Zed, Files (Nautilus), and other apps with a launch command | Reopen app windows. OmaSession also places project windows Zed reopens on startup. |
-| **Desktop layout** | Multiple monitors, floating windows, Dwindle, and ordered layouts | Return windows to their workspaces and rebuild supported tiling layouts. |
+| **Desktop layout** | Multiple monitors, floating windows, Dwindle, Hyprland tab groups, and ordered layouts | Return windows to their workspaces and rebuild supported tiling layouts. |
 
 ![OmaSession panel showing saved Zed, Ghostty, Foot, and Chrome windows](screenshots/panel-windows.png)
 
@@ -36,7 +36,6 @@ If Chrome opens welcome pages while restoring, see the [one-time Chrome setup](d
 
 | Feature | Status |
 | --- | --- |
-| **Hyprland tab groups** | In review. Restore grouped windows as one Dwindle tile. [PR #24](https://github.com/brenoperucchi/omasession/pull/24) |
 | **Nautilus folders** | Under consideration. Reopen Files in the folders that were open. |
 | **Codex conversations** | Under consideration. Resume a saved Codex conversation from a terminal. |
 

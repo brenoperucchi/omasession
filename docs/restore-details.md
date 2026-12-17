@@ -42,6 +42,8 @@ Chrome, Chromium, Brave, Vivaldi, and Helium use their own session restore to op
 
 OmaSession places windows on their saved workspaces and monitors and restores floating geometry. Dwindle reconstruction also rebuilds split directions and proportions. It needs the complete compatible workspace, since an app-only restore cannot reconstruct part of a shared tile layout. [Dwindle requirements and tests](tiled-layout.md)
 
+A Hyprland tab group counts as one Dwindle tile. The snapshot records the tab order, the active tab, and the group bar inset. When the live tabs already match, restore selects the saved tab and sets the group lock in place, and it reorders tabs that match in a different order. If Hyprland refuses a change that would rebuild a live group, restore leaves the group together and reports a partial restore.
+
 Some Lua layouts fill slots in the order windows arrive. OmaSession can stage windows on a hidden workspace and move them back in saved order. For custom Lua layouts, define a global `window_slot_order()` that returns JSON such as `{"3": ["0xaddr", "0xother"]}` from the workspace's `ctx.targets`. In automatic mode, OmaSession uses this when the function is available. `restoreOrder true` can force the order from the client list. If an interrupted restore leaves windows staged, the next restore releases them and the save timer preserves the previous snapshot in the meantime.
 
 ## Snapshot checks

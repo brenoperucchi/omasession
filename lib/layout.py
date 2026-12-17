@@ -20,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import captured  # noqa: E402
+import groups  # noqa: E402
 
 
 def monitor_box(mon: dict) -> dict | None:
@@ -83,12 +84,13 @@ def load(session_dir: Path, name: str) -> dict:
                          "transform": transform(mon), "box": box})
 
     out_windows = []
-    for w in windows:
-        pos, size = pair(w.get("position")), pair(w.get("size"))
+    for front, members in groups.drawn_windows(windows):
+        pos, size = pair(front.get("position")), pair(front.get("size"))
+        text = label(front) if len(members) == 1 else " / ".join(label(member) for member in members)
         out_windows.append({
-            "label": label(w), "title": w.get("title", ""), "app": w.get("app_id", ""),
-            "workspace": str(w.get("workspace", "")), "monitor": w.get("monitor"),
-            "order": w.get("order"), "floating": bool(w.get("floating")),
+            "label": text, "title": front.get("title", ""), "app": front.get("app_id", ""),
+            "workspace": str(front.get("workspace", "")), "monitor": front.get("monitor"),
+            "order": front.get("order"), "floating": bool(front.get("floating")),
             "box": {"x": pos[0], "y": pos[1], "w": size[0], "h": size[1]},
         })
 

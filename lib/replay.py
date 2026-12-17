@@ -43,6 +43,7 @@ from browser_session import repair_sessions, session_window_count  # noqa: E402
 import restore_log  # noqa: E402
 from resolve import skip_env_wrapper  # noqa: E402
 from safe_fs import read_capped_path  # noqa: E402
+from groups import restore as restore_groups  # noqa: E402
 from tiled_layout import restore_tiled  # noqa: E402
 
 SESSION = Path.home() / ".local/share/omasession/sessions/last.toml"
@@ -1479,6 +1480,9 @@ def main() -> int:
     finally:
         # Also on an exception: a window left parked would be hidden for good.
         place_staged()
+    # Groups collapse several windows into one tile, so they have to exist
+    # before the split tree is rebuilt from those tiles.
+    grouped = restore_groups(windows, hypr, lua, all_specs=all_windows)
     # Retain excluded apps on affected desks for the completeness check. An
     # app-only restore must not stretch half of a saved layout over the desk
     # just because its other apps have not been opened yet.
@@ -1496,7 +1500,7 @@ def main() -> int:
     for c in sorted(on_screen, key=lambda c: (c["workspace"]["id"], c["class"])):
         w, h = c["size"]
         print(f"  ws{c['workspace']['id']}  {c['class']}  {w}x{h}  float={c['floating']}")
-    return 0 if ok == len(windows) and not layout.failed else 2
+    return 0 if ok == len(windows) and not layout.failed and grouped.restored == grouped.planned else 2
 
 
 _log: restore_log.RestoreLog | None = None
