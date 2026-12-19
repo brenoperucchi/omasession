@@ -188,6 +188,12 @@ if [[ "$NAME" == "last" && "${OMASESSION_BROWSER_REPAIR:-true}" != "false" ]]; t
     if [[ "${OMASESSION_BROWSER_REPAIR_CHROME:-true}" == "false" ]]; then
         repair_args+=(--skip-app google-chrome)
     fi
+    # Browsers excluded from restore (restoreExcludedApps) are left alone too.
+    if [[ -n "${OMASESSION_EXCLUDED_APPS:-}" ]]; then
+        while IFS= read -r skip_id; do
+            [[ -n "$skip_id" ]] && repair_args+=(--skip-app "$skip_id")
+        done < <(python3 "${BASH_SOURCE[0]%/*}/apps.py" browsers "$OMASESSION_EXCLUDED_APPS" | tr ',' '\n')
+    fi
     if timeout --kill-after=5 90 python3 "${BASH_SOURCE[0]%/*}/browser_repair.py" \
             "$TOML" "$STATE_DIR" "${repair_args[@]}" <<<"$clients"; then
         :

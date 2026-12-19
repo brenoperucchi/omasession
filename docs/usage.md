@@ -34,7 +34,7 @@ OMASESSION="$HOME/.config/omarchy/plugins/brenoperucchi.omasession/bin/omasessio
 "$OMASESSION" restore                       # Replay the last capture
 "$OMASESSION" restore work                  # Replay a named capture
 "$OMASESSION" restore-app google-chrome     # Reopen Chrome windows and tabs
-"$OMASESSION" restore-app ghostty           # Reopen Ghostty windows
+"$OMASESSION" restore-app ghostty           # Reopen Ghostty windows (any app id listed under Settings works)
 "$OMASESSION" restore-browser google-chrome # Place Chrome windows that are already open
 "$OMASESSION" status --json                  # Read the panel's session status
 "$OMASESSION" layout work                    # Read saved window geometry as JSON
@@ -56,7 +56,8 @@ Change settings in the panel where available, or use `"$OMASESSION" config set <
 | `restoreOnLogin` | `true` | Restore the last snapshot after login. |
 | `browserRepair` | `true` | Move reopened browser windows back to their saved workspaces. |
 | `browserRepairChrome` | `true` | Include Chrome in workspace repair after a browser restart. |
-| `appRestoreGhostty` | `true` | Include Ghostty when restoring the full session. |
+| `restoreExcludedApps` | `"ghostty,zed"` | Apps left out of the full restore and of browser workspace repair. Comma-separated ids: `google-chrome`, `chromium`, `brave-browser`, `vivaldi-stable`, `helium`, `ghostty`, `zed`. Empty (the default) restores everything; unknown ids are rejected. |
+| `appRestoreGhostty` | `true` | Legacy. Only read when `restoreExcludedApps` is not set; `false` excludes Ghostty. |
 | `terminalPrograms` | `"nvim,btop"` | Restart these foreground terminal programs when possible. |
 | `restoreOrder` | `auto` | Restore windows in slot order when the layout exposes it. Use `true` or `false` to force the setting. |
 | `windowTimeoutSec` | `30` | Give each app launch more time to map a window. The default is 15 seconds, with a range of 5 to 120. |

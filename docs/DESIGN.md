@@ -221,11 +221,14 @@ The panel keeps Chrome and Ghostty as separate app cards. The
 restore-app google-chrome command filters the saved replay to Chrome and keeps
 Chrome's native tab restoration in the loop; restore-app ghostty filters the
 saved session to Ghostty and runs the normal replay path, so an existing
-terminal is adopted or a saved command is launched. appRestoreGhostty controls
-whether Ghostty participates in the full login/session restore; the manual
-action remains available when that toggle is off. status --json reports
-executable availability separately from snapshot membership, so closing an
-installed app does not make its control disappear.
+terminal is adopted or a saved command is launched. restoreExcludedApps (comma-separated ids from lib/apps.py; the legacy
+appRestoreGhostty=false is read only when it is absent) controls which apps
+participate in the full login/session restore and in browser workspace repair;
+restore-app <id> accepts any registry id and works even when that app is
+excluded. status --json reports an apps array (installed, captured,
+restoreEnabled per app) and excludedApps, so executable availability stays
+separate from snapshot membership and closing an installed app does not make
+its control disappear.
 
 ### The open problem
 

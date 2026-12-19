@@ -219,6 +219,20 @@ config_get() { # config_get <key> <default> [raw_json]
     [[ -n "$v" ]] && printf '%s' "$v" || printf '%s' "$2"
 }
 
+# Effective list of apps left out of the full restore (csv of registry ids):
+# restoreExcludedApps wins when present, else legacy appRestoreGhostty=false.
+excluded_apps() { # excluded_apps [raw_json]
+    local raw
+    if (( $# >= 1 )); then
+        raw="$1"
+    else
+        local rc; raw="$(safe_read "$CONFIG_DIR" config.json)" && rc=0 || rc=$?
+        (( rc == 0 || rc == 3 || rc == 4 )) || safe_read_die "$rc" "$CONFIG"
+    fi
+    [[ -n "$raw" ]] || return 0
+    python3 "$LIB/apps.py" excluded <<<"$raw" 2>/dev/null || true
+}
+
 # ── hyprland ─────────────────────────────────────────────────────────────────
 hypr_env() {
     export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
@@ -270,16 +284,18 @@ cmd_save() {
             return 0
         fi
     fi
-    local name="${1:-last}" out rc repair repair_chrome terminal_programs
+    local name="${1:-last}" out rc repair repair_chrome terminal_programs excluded
     repair="$(config_get browserRepair "$DEFAULT_BROWSER_REPAIR")"
     # terminalPrograms: comma list of programs to relaunch inside their
     # terminal (e.g. "nvim,btop"); empty by default (lib/capture.py).
     terminal_programs="$(config_get terminalPrograms "")"
     repair_chrome="$(config_get browserRepairChrome "$DEFAULT_BROWSER_REPAIR_CHROME")"
+    excluded="$(excluded_apps)"
     set +e
     out="$(OMASESSION_BROWSER_REPAIR="$repair" \
         OMASESSION_TERMINAL_PROGRAMS="$terminal_programs" \
         OMASESSION_GHOSTTY_SURFACES="$ghostty_surfaces" \
+        OMASESSION_EXCLUDED_APPS="$excluded" \
         OMASESSION_BROWSER_REPAIR_CHROME="$repair_chrome" OMASESSION_STATE_DIR="$STATE_DIR" \
         "$LIB/session-save.sh" "$name" 2>&1)"; rc=$?
     set -e
@@ -385,8 +401,8 @@ cmd_restore() {
     if [[ "$(config_get browserRestore "$DEFAULT_BROWSER_RESTORE")" == "false" ]]; then
         err "browserRestore=false ainda nao e respeitado; os browsers vao reabrir suas janelas"
     fi
-    local restore_ghostty restore_order window_timeout
-    restore_ghostty="$(config_get appRestoreGhostty "$DEFAULT_APP_RESTORE_GHOSTTY")"
+    local excluded restore_order window_timeout
+    excluded="$(excluded_apps)"
     # restoreOrder: put windows back in their saved slot order (replay.py).
     # auto (the default) does it only when the Lua config reports a slot order.
     restore_order="$(config_get restoreOrder "$DEFAULT_RESTORE_ORDER")"
@@ -394,7 +410,7 @@ cmd_restore() {
     local trigger=manual
     (( login )) && trigger=login
     OMASESSION_RESTORE_TRIGGER="$trigger" \
-    OMASESSION_APP_RESTORE_GHOSTTY="$restore_ghostty" \
+    OMASESSION_EXCLUDED_APPS="$excluded" \
     OMASESSION_RESTORE_ORDER="$restore_order" \
     OMASESSION_WINDOW_TIMEOUT="$window_timeout" \
         exec python3 "$LIB/replay.py" "$SESSION_DIR/$name.toml"
@@ -453,11 +469,9 @@ cmd_restore_browser() {
 # the separate repair path for moving windows that are already open.
 cmd_restore_app() {
     local app="$*" filter
-    case "$app" in
-        google-chrome) filter="google-chrome" ;;
-        ghostty) filter="com.mitchellh.ghostty" ;;
-        *) die "unsupported app: ${app:-<none>} (try google-chrome or ghostty)" ;;
-    esac
+    # Any app in the registry (lib/apps.py); the filter is its primary class.
+    filter="$(python3 "$LIB/apps.py" primary "$app" 2>/dev/null)" \
+        || die "unsupported app: ${app:-<none>} (try: $(python3 "$LIB/apps.py" ids | sed 's/,/, /g'))"
     hypr_env || die "no Hyprland instance -- nothing to restore into"
     [[ -f "$SESSION_DIR/last.toml" ]] || die "no saved session at $SESSION_DIR/last.toml"
     if ! : 2>/dev/null >&9; then
@@ -471,7 +485,7 @@ cmd_restore_app() {
     local restore_order window_timeout
     restore_order="$(config_get restoreOrder "$DEFAULT_RESTORE_ORDER")"
     window_timeout="$(config_get windowTimeoutSec "$DEFAULT_WINDOW_TIMEOUT")"
-    exec env OMASESSION_RESTORE_TRIGGER=app OMASESSION_APP_RESTORE_GHOSTTY=true \
+    exec env OMASESSION_RESTORE_TRIGGER=app OMASESSION_EXCLUDED_APPS= \
         OMASESSION_RESTORE_ORDER="$restore_order" \
         OMASESSION_WINDOW_TIMEOUT="$window_timeout" \
         python3 "$LIB/replay.py" --app "$filter" \
@@ -544,15 +558,23 @@ status_json() {
     # Use the same pair-selection rules as replay.py for app membership. The
     # sidecar is presentation data and may be absent even when a valid TOML
     # still carries launchable windows (or may belong to a previous generation).
-    local effective_apps='{}'
-    effective_apps="$(python3 - "$toml" "$LIB" 2>/dev/null <<'PY'
+    local cfg_raw cfg_rc
+    cfg_raw="$(safe_read "$CONFIG_DIR" config.json)" && cfg_rc=0 || cfg_rc=$?
+    # rc==4 aceito aqui também, mesmo motivo do save_state acima.
+    (( cfg_rc == 0 || cfg_rc == 3 || cfg_rc == 4 )) || safe_read_die "$cfg_rc" "$CONFIG"
+
+    local effective_apps='{}' apps_json='[]' excluded_json='[]'
+    local apps_out
+    apps_out="$(OMASESSION_CFG_RAW="$cfg_raw" python3 - "$toml" "$LIB" 2>/dev/null <<'PY'
 import contextlib
 import io
 import json
+import os
 import sys
 from pathlib import Path
 
 sys.path.insert(0, sys.argv[2])
+import apps
 import replay
 
 with contextlib.redirect_stdout(io.StringIO()):
@@ -562,9 +584,20 @@ for window in windows:
     app = window.get("app_id", "")
     if app:
         counts[app] = counts.get(app, 0) + 1
-print(json.dumps(counts))
+try:
+    config = json.loads(os.environ.get("OMASESSION_CFG_RAW") or "{}")
+except ValueError:
+    config = {}
+excluded = apps.excluded_from_config(config)
+print(json.dumps({"counts": counts, "excluded": excluded,
+                  "apps": apps.status_apps(counts, excluded)}))
 PY
-)" || effective_apps='{}'
+)" || apps_out=''
+    if [[ -n "$apps_out" ]]; then
+        effective_apps="$(jq -c .counts <<<"$apps_out")"
+        apps_json="$(jq -c .apps <<<"$apps_out")"
+        excluded_json="$(jq -c .excluded <<<"$apps_out")"
+    fi
 
     local chrome_installed=false ghostty_installed=false
     command -v google-chrome-stable >/dev/null 2>&1 && chrome_installed=true
@@ -574,11 +607,9 @@ PY
         && chrome_captured=true
     jq -e '((.["com.mitchellh.ghostty"] // 0) + (.ghostty // 0)) > 0' \
         >/dev/null 2>&1 <<<"$effective_apps" && ghostty_captured=true
-
-    local cfg_raw cfg_rc
-    cfg_raw="$(safe_read "$CONFIG_DIR" config.json)" && cfg_rc=0 || cfg_rc=$?
-    # rc==4 aceito aqui também, mesmo motivo do save_state acima.
-    (( cfg_rc == 0 || cfg_rc == 3 || cfg_rc == 4 )) || safe_read_die "$cfg_rc" "$CONFIG"
+    local ghostty_restore=true
+    jq -e 'index("ghostty") != null' >/dev/null 2>&1 <<<"$excluded_json" \
+        && ghostty_restore=false
 
     jq -n \
         --argjson windows "$windows" \
@@ -597,7 +628,9 @@ PY
         --argjson restoreOnLogin "$(config_get restoreOnLogin "$DEFAULT_RESTORE_ON_LOGIN" "$cfg_raw")" \
         --argjson browserRepair "$(config_get browserRepair "$DEFAULT_BROWSER_REPAIR" "$cfg_raw")" \
         --argjson browserRepairChrome "$(config_get browserRepairChrome "$DEFAULT_BROWSER_REPAIR_CHROME" "$cfg_raw")" \
-        --argjson appRestoreGhostty "$(config_get appRestoreGhostty "$DEFAULT_APP_RESTORE_GHOSTTY" "$cfg_raw")" \
+        --argjson appRestoreGhostty "$ghostty_restore" \
+        --argjson apps "$apps_json" \
+        --argjson excludedApps "$excluded_json" \
         --argjson chromeInstalled "$chrome_installed" \
         --argjson chromeCaptured "$chrome_captured" \
         --argjson ghosttyInstalled "$ghostty_installed" \
@@ -609,6 +642,7 @@ PY
           intervalSec:$intervalSec, restoreOnLogin:$restoreOnLogin,
           browserRepair:$browserRepair, browserRepairChrome:$browserRepairChrome,
           appRestoreGhostty:$appRestoreGhostty,
+          apps:$apps, excludedApps:$excludedApps,
           appAvailability:{googleChrome:{installed:$chromeInstalled,captured:$chromeCaptured},
                             ghostty:{installed:$ghosttyInstalled,captured:$ghosttyCaptured}},
           session:$session, usingFallback:$fallback, notes:$notes}'
@@ -1151,7 +1185,7 @@ cmd_install() {
               --argjson br "$DEFAULT_BROWSER_REPAIR" \
               --argjson brc "$DEFAULT_BROWSER_REPAIR_CHROME" \
               --argjson agh "$DEFAULT_APP_RESTORE_GHOSTTY" \
-              '{saveIntervalSec:$i, restoreOnLogin:$r, browserRestore:$b, browserRepair:$br, browserRepairChrome:$brc, appRestoreGhostty:$agh}')" \
+              '{saveIntervalSec:$i, restoreOnLogin:$r, browserRestore:$b, browserRepair:$br, browserRepairChrome:$brc, appRestoreGhostty:$agh, restoreExcludedApps:""}')" \
             || die "could not build default config"
         printf '%s\n' "$defaults" | safe_write "$CONFIG_DIR" config.json
         say "config written to $CONFIG"
@@ -1306,7 +1340,14 @@ cmd_config() {
             ;;
         set)
             local key="${2:?usage: omasession config set <key> <value>}"
-            local value="${3:?usage: omasession config set <key> <value>}"
+            # Only a missing argument is a usage error: an empty value is valid
+            # (it clears restoreExcludedApps).
+            (( $# >= 3 )) || die "usage: omasession config set <key> <value>"
+            local value="$3"
+            if [[ "$key" == restoreExcludedApps ]]; then
+                value="$(python3 "$LIB/apps.py" normalize "$value")" \
+                    || die "invalid restoreExcludedApps"
+            fi
             # Serialize the whole read/modify/publish transaction. safe_write
             # publishes each document atomically, but without this lock two
             # concurrent config writers can both read the same old document

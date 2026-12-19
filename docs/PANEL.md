@@ -227,6 +227,10 @@ Um `Process` (`Quickshell.Io`) por operação:
   interruptor mestre para todos os navegadores suportados. A ação é explícita e app-only: move as janelas para os workspaces salvos; se o Chrome estiver fechado, pode iniciá-lo e preparar somente o metadata guardado do perfil para a restauração nativa. O perfil vivo nunca é reescrito. O `stdout`/`stderr` e o código de saída ficam num resultado logo
   abaixo do botão, separado do status do último save, então lock ocupado e
   reparo incompleto permanecem visíveis no painel.
+- O backend expõe `apps` (id, label, kind, installed, captured, restoreEnabled) e
+  `excludedApps` em `status --json`; a exclusão é gravada com
+  `config set restoreExcludedApps <ids separados por vírgula>` (vazio limpa) e
+  `appRestoreGhostty` fica só como legado. `restore-app <id>` aceita qualquer id.
 - ghosttyRestoreProc chama omasession restore-app ghostty. O filtro app-only
   reutiliza o replay normal e não altera o snapshot.
 - Refresh dispara em três gatilhos: ao carregar (`Component.onCompleted`), ao

@@ -40,6 +40,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from browser_session import repair_sessions, session_window_count  # noqa: E402
+import apps as apps_registry  # noqa: E402
 import restore_log  # noqa: E402
 from resolve import skip_env_wrapper  # noqa: E402
 from safe_fs import read_capped_path  # noqa: E402
@@ -1371,6 +1372,17 @@ def load_pair(path: Path) -> tuple[list[dict], list[dict], Path]:
     return current["windows"], [], sidecar_for(path)
 
 
+def excluded_app_ids() -> set:
+    """Apps left out of a full restore: OMASESSION_EXCLUDED_APPS (csv of
+    registry ids) when set, else the legacy OMASESSION_APP_RESTORE_GHOSTTY."""
+    env = os.environ.get("OMASESSION_EXCLUDED_APPS")
+    if env is not None:
+        return set(apps_registry.parse_ids(env))
+    if os.environ.get("OMASESSION_APP_RESTORE_GHOSTTY", "true") == "false":
+        return {"ghostty"}
+    return set()
+
+
 def main() -> int:
     app_filter = None
     if len(sys.argv) > 1 and sys.argv[1] == "--app":
@@ -1418,25 +1430,30 @@ def main() -> int:
     policy_skipped = False
     if app_filter:
         filter_classes = {app_filter}
-        if app_filter == "com.mitchellh.ghostty":
-            filter_classes.add("ghostty")
+        known = apps_registry.app_for_class(app_filter)
+        if known:
+            filter_classes |= known.classes
         windows = [w for w in windows if w.get("app_id", "") in filter_classes]
         titles = [t for t in titles if t.get("class", "") in filter_classes]
         if not windows:
             print(f"no saved windows for {app_filter}", file=sys.stderr)
             return 1
-    elif os.environ.get("OMASESSION_APP_RESTORE_GHOSTTY", "true") == "false":
-        ghostty_classes = {"com.mitchellh.ghostty", "ghostty"}
-        skipped = sum(1 for w in windows if w.get("app_id", "") in ghostty_classes)
-        if skipped:
-            policy_skipped = True
-            windows = [w for w in windows if w.get("app_id", "") not in ghostty_classes]
-            titles = [t for t in titles if t.get("class", "") not in ghostty_classes]
-            print(f"skipping {skipped} Ghostty window(s): appRestoreGhostty=false")
+    else:
+        excluded_ids = excluded_app_ids()
+        for app in apps_registry.APPS:
+            if app.id not in excluded_ids:
+                continue
+            skipped = sum(1 for w in windows if w.get("app_id", "") in app.classes)
+            if skipped:
+                policy_skipped = True
+                windows = [w for w in windows if w.get("app_id", "") not in app.classes]
+                titles = [t for t in titles if t.get("class", "") not in app.classes]
+                print(f"skipping {skipped} {app.label} window(s): "
+                      "excluded by restoreExcludedApps")
 
     if not windows:
         if policy_skipped:
-            print("nothing to restore: all saved windows excluded by appRestoreGhostty=false")
+            print("nothing to restore: all saved windows excluded by restoreExcludedApps")
             return 0
         print("nothing to restore", file=sys.stderr)
         return 1

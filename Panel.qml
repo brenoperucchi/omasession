@@ -50,15 +50,16 @@ Panel {
     Quickshell.env("HOME") + "/.config/omarchy/plugins/brenoperucchi.omasession/bin/omasession"
   readonly property string pluginVersion: "0.6.7"
 
+  readonly property var mockApps: ([
+    { "id": "google-chrome", "label": "Google Chrome", "kind": "browser",  "installed": true,  "captured": true,  "restoreEnabled": true },
+    { "id": "chromium",      "label": "Chromium",      "kind": "browser",  "installed": false, "captured": false, "restoreEnabled": true },
+    { "id": "ghostty",       "label": "Ghostty",       "kind": "terminal", "installed": true,  "captured": true,  "restoreEnabled": true },
+    { "id": "zed",           "label": "Zed",           "kind": "editor",   "installed": true,  "captured": false, "restoreEnabled": false }
+  ])
   readonly property var mockHealthy: ({
     "windows": 4, "workspaces": 4, "agoSec": 42, "refused": false, "detail": "",
     "intervalSec": 30, "restoreOnLogin": true, "browserRepair": true,
-    "browserRepairChrome": true,
-    "appRestoreGhostty": true,
-    "appAvailability": {
-      "googleChrome": { "installed": true, "captured": false },
-      "ghostty": { "installed": true, "captured": false }
-    },
+    "apps": mockApps, "excludedApps": ["zed"],
     "captured": [
       { "ws": 1, "mon": "DP-1", "cls": "foot",                 "app": "Foot",     "title": "~/Devs/my project",  "detail": "~/Devs/my project", "warn": "", "resolvable": true },
       { "ws": 2, "mon": "DP-1", "cls": "org.gnome.Nautilus",   "app": "Files",    "title": "Home",               "detail": "", "warn": "", "resolvable": true },
@@ -74,12 +75,7 @@ Panel {
       "windows": 4, "workspaces": 4, "agoSec": 214, "refused": true,
       "detail": "partial save blocked: 1 window written, 4 on screen",
       "intervalSec": 30, "restoreOnLogin": true, "browserRepair": true,
-      "browserRepairChrome": true,
-      "appRestoreGhostty": true,
-      "appAvailability": {
-        "googleChrome": { "installed": true, "captured": false },
-        "ghostty": { "installed": true, "captured": false }
-      },
+      "apps": mockApps, "excludedApps": ["zed"],
       "captured": [
         { "ws": 1, "mon": "DP-1", "cls": "foot",                 "app": "Foot",     "title": "~/Devs/my project",  "detail": "~/Devs/my project", "warn": "", "resolvable": true },
         { "ws": 2, "mon": "DP-1", "cls": "org.gnome.Nautilus",   "app": "Files",    "title": "Home",               "detail": "", "warn": "", "resolvable": true },
@@ -91,15 +87,14 @@ Panel {
 
   // ── real status, from the CLI ─────────────────────────────────────────────
   property bool cliMissing: false
-  property var browserRepairChromeOverride: null
+  property var excludedOverride: null
   property bool checking: false
   property bool refreshQueued: false
   property string lastError: ""
-  property string browserRestoreOutput: ""
-  property string browserRestoreError: ""
-  property string ghosttyRestoreOutput: ""
-  property string ghosttyRestoreError: ""
-  property var appRestoreGhosttyOverride: null
+  property string restoreAppId: ""
+  property string restoreAppLabel: ""
+  property string restoreAppOutput: ""
+  property string restoreAppError: ""
   property var realStatus: null
 
   readonly property var status: mockMode ? mock[scenario] : realStatus
@@ -424,48 +419,26 @@ Panel {
     if (view === "log") loadRestores()
   }
 
+  // One Process restores whichever app `restoreAppId` names.
   Process {
-    id: browserRestoreProc
-    command: [root.cliPath, "restore-app", "google-chrome"]
+    id: restoreAppProc
+    command: [root.cliPath, "restore-app", root.restoreAppId]
     stdout: StdioCollector {
-      id: browserRestoreStdout
+      id: restoreAppStdout
       waitForEnd: true
-      onStreamFinished: root.browserRestoreOutput = String(text || "").trim()
+      onStreamFinished: root.restoreAppOutput = String(text || "").trim()
     }
     stderr: StdioCollector {
-      id: browserRestoreStderr
+      id: restoreAppStderr
       waitForEnd: true
-      onStreamFinished: root.browserRestoreError = String(text || "").trim()
+      onStreamFinished: root.restoreAppError = String(text || "").trim()
     }
     onExited: function(code) {
-      var output = String(browserRestoreStdout.text || root.browserRestoreOutput || "").trim()
-      var error = String(browserRestoreStderr.text || root.browserRestoreError || "").trim()
+      var output = String(restoreAppStdout.text || root.restoreAppOutput || "").trim()
+      var error = String(restoreAppStderr.text || root.restoreAppError || "").trim()
       var lines = (error || output).split("\n").filter(function(line) { return line.trim() !== "" })
-      root.browserRestoreError = code === 0 ? "" : (lines.length > 0 ? lines[lines.length - 1] : "Chrome restore failed (exit " + code + ")")
-      root.browserRestoreOutput = code === 0 ? (lines.length > 0 ? lines[lines.length - 1] : "Chrome windows restored") : ""
-      root.refresh()
-    }
-  }
-
-  Process {
-    id: ghosttyRestoreProc
-    command: [root.cliPath, "restore-app", "ghostty"]
-    stdout: StdioCollector {
-      id: ghosttyRestoreStdout
-      waitForEnd: true
-      onStreamFinished: root.ghosttyRestoreOutput = String(text || "").trim()
-    }
-    stderr: StdioCollector {
-      id: ghosttyRestoreStderr
-      waitForEnd: true
-      onStreamFinished: root.ghosttyRestoreError = String(text || "").trim()
-    }
-    onExited: function(code) {
-      var output = String(ghosttyRestoreStdout.text || root.ghosttyRestoreOutput || "").trim()
-      var error = String(ghosttyRestoreStderr.text || root.ghosttyRestoreError || "").trim()
-      var lines = (error || output).split("\n").filter(function(line) { return line.trim() !== "" })
-      root.ghosttyRestoreError = code === 0 ? "" : (lines.length > 0 ? lines[lines.length - 1] : "Ghostty restore failed (exit " + code + ")")
-      root.ghosttyRestoreOutput = code === 0 ? (lines.length > 0 ? lines[lines.length - 1] : "Ghostty windows restored") : ""
+      root.restoreAppError = code === 0 ? "" : (lines.length > 0 ? lines[lines.length - 1] : root.restoreAppLabel + " restore failed (exit " + code + ")")
+      root.restoreAppOutput = code === 0 ? (lines.length > 0 ? lines[lines.length - 1] : root.restoreAppLabel + " windows restored") : ""
       root.refresh()
     }
   }
@@ -478,22 +451,14 @@ Panel {
     onExited: function(code) { root.refresh() }
   }
 
+  // Writes the comma-joined excluded app ids; an empty csv (nothing excluded)
+  // is a valid, separate argv element.
   Process {
-    id: browserRepairProc
-    command: [root.cliPath, "config", "set", "browserRepairChrome", browserRepairValue]
-    property string browserRepairValue: "true"
+    id: appExcludeProc
+    property string csv: ""
+    command: [root.cliPath, "config", "set", "restoreExcludedApps", csv]
     onExited: function(code) {
-      root.browserRepairChromeOverride = null
-      root.refresh()
-    }
-  }
-
-  Process {
-    id: ghosttyRestoreConfigProc
-    command: [root.cliPath, "config", "set", "appRestoreGhostty", ghosttyRestoreValue]
-    property string ghosttyRestoreValue: "true"
-    onExited: function(code) {
-      root.appRestoreGhosttyOverride = null
+      root.excludedOverride = null
       root.refresh()
     }
   }
@@ -504,14 +469,25 @@ Panel {
     configProc.running = true
   }
 
-  function setBrowserRepairChrome(on) {
-    browserRepairProc.browserRepairValue = on ? "true" : "false"
-    browserRepairProc.running = true
+  function setAppIncluded(id, on) {
+    if (appExcludeProc.running) return
+    var next = effectiveExcluded.filter(function(x) { return x !== id })
+    if (!on) next.push(id)
+    excludedOverride = next
+    appExcludeProc.csv = next.join(",")
+    appExcludeProc.running = true
   }
 
-  function setAppRestoreGhostty(on) {
-    ghosttyRestoreConfigProc.ghosttyRestoreValue = on ? "true" : "false"
-    ghosttyRestoreConfigProc.running = true
+  function restoreApp(id) {
+    if (restoreAppProc.running) return
+    var label = id
+    for (var i = 0; i < installedApps.length; i++)
+      if (installedApps[i].id === id) label = installedApps[i].label
+    restoreAppLabel = label
+    restoreAppOutput = ""
+    restoreAppError = ""
+    restoreAppId = id
+    restoreAppProc.running = true
   }
 
   Component.onCompleted: refresh()
@@ -590,27 +566,14 @@ Panel {
       return "Automatic save is off: the snapshot timer is not running. Run `omasession install` to set it up."
     return ""
   }
-  readonly property bool browserRepair: status ? status.browserRepair : true
-  readonly property bool browserRepairChrome: browserRepairChromeOverride !== null
-                                             ? browserRepairChromeOverride
-                                             : (status && status.browserRepairChrome !== undefined
-                                                ? status.browserRepairChrome : true)
-  readonly property var appAvailability: status && status.appAvailability !== undefined
-                                          ? status.appAvailability
-                                          : ({
-                                              googleChrome: { installed: true, captured: true },
-                                              ghostty: { installed: true, captured: true }
-                                            })
-  readonly property var googleChromeAvailability: appAvailability.googleChrome || ({ installed: true, captured: true })
-  readonly property var ghosttyAvailability: appAvailability.ghostty || ({ installed: true, captured: true })
-  readonly property bool chromeInstalled: !!googleChromeAvailability.installed
-  readonly property bool chromeCaptured: !!googleChromeAvailability.captured
-  readonly property bool ghosttyInstalled: !!ghosttyAvailability.installed
-  readonly property bool ghosttyCaptured: !!ghosttyAvailability.captured
-  readonly property bool appRestoreGhostty: appRestoreGhosttyOverride !== null
-                                             ? appRestoreGhosttyOverride
-                                             : (status && status.appRestoreGhostty !== undefined
-                                                ? status.appRestoreGhostty : true)
+  // Restorable apps from the CLI status, in display order; only installed
+  // ones get a card. `excludedOverride` shows a toggle at once while the
+  // config write is still running.
+  readonly property var installedApps: (status && status.apps ? status.apps : [])
+                                        .filter(function(a) { return !!a.installed })
+  readonly property var effectiveExcluded: excludedOverride !== null
+                                            ? excludedOverride
+                                            : (status && status.excludedApps ? status.excludedApps : [])
   readonly property bool attention:    guardRefused
 
   readonly property color fg: bar ? bar.foreground : Commons.Color.foreground
@@ -927,7 +890,7 @@ Panel {
                     bordered: true
                     focusable: true
                     enabled: !root.mockMode && !saveProc.running
-                             && !browserRestoreProc.running
+                             && !restoreAppProc.running
                     onClicked: saveProc.running = true
                   }
                   Button {
@@ -935,8 +898,7 @@ Panel {
                     bordered: true
                     focusable: true
                     enabled: !root.mockMode && !restoreProc.running
-                             && !browserRestoreProc.running && !restoreNamedProc.running
-                             && !ghosttyRestoreProc.running
+                             && !restoreAppProc.running && !restoreNamedProc.running
                     onClicked: restoreProc.running = true
                   }
                 }
@@ -1029,168 +991,99 @@ Panel {
                   textFormat: Text.PlainText
                   width: parent.width
                   wrapMode: Text.WordWrap
-                  text: "Reopen one app's windows from the saved session, or let it come back on its own after a restart."
+                  text: "Choose which apps come back when the session is restored, or reopen one app now."
                   color: root.fg
                   font.family: Style.font.family
                   font.pixelSize: Style.font.caption
                 }
 
-                // Each app owns its action and setting. Availability comes
-                // from the CLI's system detection; a closed app stays
-                // selectable, while an app that is not installed is visibly
-                // disabled instead of silently disappearing.
-                Row {
+                // One card per installed app the plugin can restore, generated
+                // from the CLI status. The switch decides whether the app is
+                // part of a session restore; the button reopens just that app.
+                Flow {
                   id: appCards
                   width: parent.width
                   spacing: Style.spacing.sm
+                  visible: root.installedApps.length > 0
 
-                  Item {
-                    id: chromeControls
-                    width: (appCards.width - appCards.spacing) / 2
-                    height: Style.space(54)
+                  Repeater {
+                    model: root.installedApps
 
-                    BorderSurface {
-                      anchors.fill: parent
-                      color: "transparent"
-                      borderSpec: Border.controlSpec("normal", root.fg, Commons.Color.accent)
-                      radius: Style.cornerRadius
-                    }
+                    Item {
+                      id: appCard
+                      required property var modelData
+                      readonly property bool included: root.effectiveExcluded.indexOf(modelData.id) < 0
+                      width: (appCards.width - appCards.spacing) / 2
+                      height: Style.space(62)
 
-                    Button {
-                      id: chromeRestoreButton
-                      anchors.left: chromeToggle.right
-                      anchors.right: parent.right
-                      anchors.rightMargin: Style.spacing.sm
-                      anchors.leftMargin: Style.spacing.xs
-                      anchors.verticalCenter: parent.verticalCenter
-                      text: "Google Chrome"
-                      iconText: ""
-                      tooltipText: !root.chromeInstalled
-                                    ? "Google Chrome is not installed"
-                                    : !root.chromeCaptured
-                                    ? "Google Chrome is not in the saved snapshot"
-                                    : browserRestoreProc.running
-                                    ? "Restoring Chrome windows…"
-                                    : "Restore Chrome windows and saved tabs"
-                      bordered: false
-                      focusable: true
-                      enabled: !root.mockMode && !root.cliMissing
-                               && root.chromeInstalled && root.chromeCaptured
-                               && !browserRestoreProc.running && !ghosttyRestoreProc.running
-                               && !restoreProc.running && !saveProc.running
-                               && !restoreNamedProc.running
-                      onClicked: {
-                        root.browserRestoreOutput = ""
-                        root.browserRestoreError = ""
-                        root.ghosttyRestoreOutput = ""
-                        root.ghosttyRestoreError = ""
-                        browserRestoreProc.running = true
-                      }
-                    }
-
-                    ToggleSwitch {
-                      id: chromeToggle
-                      anchors.left: parent.left
-                      anchors.leftMargin: Style.spacing.sm
-                      anchors.verticalCenter: parent.verticalCenter
-                      checked: root.chromeInstalled && root.browserRepair && root.browserRepairChrome
-                      busy: browserRepairProc.running
-                      enabled: !root.mockMode && !root.cliMissing
-                               && root.chromeInstalled && root.browserRepair
-                               && !browserRepairProc.running
-                      foreground: root.fg
-                      cursorRing: false
-                      onToggled: {
-                        if (root.mockMode) return
-                        var next = !root.browserRepairChrome
-                        root.browserRepairChromeOverride = next
-                        root.setBrowserRepairChrome(next)
+                      BorderSurface {
+                        anchors.fill: parent
+                        color: "transparent"
+                        borderSpec: Border.controlSpec("normal", root.fg, Commons.Color.accent)
+                        radius: Style.cornerRadius
                       }
 
-                      PanelToolTip {
-                        visible: chromeToggle.containsMouse
-                        fontFamily: Style.font.family
-                        text: !root.chromeInstalled
-                              ? "Google Chrome is not installed"
-                              : !root.browserRepair
-                              ? "Automatic browser restoration is disabled globally"
-                              : root.browserRepairChrome
-                              ? "Automatically restore Chrome windows after a browser restart"
-                              : "Automatic Chrome window restoration is off"
-                      }
-                    }
-                  }
+                      ToggleSwitch {
+                        id: appToggle
+                        anchors.left: parent.left
+                        anchors.leftMargin: Style.spacing.sm
+                        anchors.verticalCenter: parent.verticalCenter
+                        checked: appCard.included
+                        busy: appExcludeProc.running
+                        enabled: !root.mockMode && !root.cliMissing && !appExcludeProc.running
+                        foreground: root.fg
+                        cursorRing: false
+                        onToggled: {
+                          if (root.mockMode) return
+                          root.setAppIncluded(appCard.modelData.id, !appCard.included)
+                        }
 
-                  Item {
-                    id: ghosttyControls
-                    width: (appCards.width - appCards.spacing) / 2
-                    height: Style.space(54)
-
-                    BorderSurface {
-                      anchors.fill: parent
-                      color: "transparent"
-                      borderSpec: Border.controlSpec("normal", root.fg, Commons.Color.accent)
-                      radius: Style.cornerRadius
-                    }
-
-                    Button {
-                      id: ghosttyRestoreButton
-                      anchors.left: ghosttyToggle.right
-                      anchors.right: parent.right
-                      anchors.rightMargin: Style.spacing.sm
-                      anchors.leftMargin: Style.spacing.xs
-                      anchors.verticalCenter: parent.verticalCenter
-                      text: "Ghostty"
-                      iconText: ""
-                      tooltipText: !root.ghosttyInstalled
-                                    ? "Ghostty is not installed"
-                                    : !root.ghosttyCaptured
-                                    ? "Ghostty is not in the saved snapshot"
-                                    : ghosttyRestoreProc.running
-                                    ? "Restoring Ghostty windows…"
-                                    : "Restore Ghostty windows to saved workspaces"
-                      bordered: false
-                      focusable: true
-                      enabled: !root.mockMode && !root.cliMissing
-                               && root.ghosttyInstalled && root.ghosttyCaptured
-                               && !ghosttyRestoreProc.running && !browserRestoreProc.running
-                               && !restoreProc.running && !saveProc.running
-                               && !restoreNamedProc.running
-                      onClicked: {
-                        root.browserRestoreOutput = ""
-                        root.browserRestoreError = ""
-                        root.ghosttyRestoreOutput = ""
-                        root.ghosttyRestoreError = ""
-                        ghosttyRestoreProc.running = true
-                      }
-                    }
-
-                    ToggleSwitch {
-                      id: ghosttyToggle
-                      anchors.left: parent.left
-                      anchors.leftMargin: Style.spacing.sm
-                      anchors.verticalCenter: parent.verticalCenter
-                      checked: root.ghosttyInstalled && root.appRestoreGhostty
-                      busy: ghosttyRestoreConfigProc.running
-                      enabled: !root.mockMode && !root.cliMissing
-                               && root.ghosttyInstalled && !ghosttyRestoreConfigProc.running
-                      foreground: root.fg
-                      cursorRing: false
-                      onToggled: {
-                        if (root.mockMode) return
-                        var next = !root.appRestoreGhostty
-                        root.appRestoreGhosttyOverride = next
-                        root.setAppRestoreGhostty(next)
+                        PanelToolTip {
+                          visible: appToggle.containsMouse
+                          fontFamily: Style.font.family
+                          text: appCard.included
+                                ? "Restore " + appCard.modelData.label + " with the session"
+                                : appCard.modelData.label + " is skipped when the session is restored"
+                        }
                       }
 
-                      PanelToolTip {
-                        visible: ghosttyToggle.containsMouse
-                        fontFamily: Style.font.family
-                        text: !root.ghosttyInstalled
-                              ? "Ghostty is not installed"
-                              : root.appRestoreGhostty
-                              ? "Restore Ghostty on the next login or session restore"
-                              : "Automatic Ghostty restoration is off"
+                      Column {
+                        anchors.left: appToggle.right
+                        anchors.leftMargin: Style.spacing.xs
+                        anchors.right: parent.right
+                        anchors.rightMargin: Style.spacing.sm
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: Style.spacing.xs
+
+                        Button {
+                          width: parent.width
+                          text: appCard.modelData.label
+                          iconText: ""
+                          tooltipText: !appCard.modelData.captured
+                                        ? appCard.modelData.label + " is not in the saved snapshot"
+                                        : restoreAppProc.running && root.restoreAppId === appCard.modelData.id
+                                        ? "Restoring " + appCard.modelData.label + " windows…"
+                                        : "Restore " + appCard.modelData.label + " windows to saved workspaces"
+                          bordered: false
+                          focusable: true
+                          enabled: !root.mockMode && !root.cliMissing
+                                   && appCard.modelData.captured
+                                   && !restoreAppProc.running
+                                   && !restoreProc.running && !saveProc.running
+                                   && !restoreNamedProc.running
+                          onClicked: root.restoreApp(appCard.modelData.id)
+                        }
+
+                        Text {
+                          textFormat: Text.PlainText
+                          width: parent.width
+                          elide: Text.ElideRight
+                          horizontalAlignment: Text.AlignHCenter
+                          text: appCard.modelData.captured ? "saved" : "not in snapshot"
+                          color: root.dim
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.caption
+                        }
                       }
                     }
                   }
@@ -1199,14 +1092,9 @@ Panel {
                 Text {
                   textFormat: Text.PlainText
                   width: parent.width
+                  visible: root.installedApps.length === 0
                   wrapMode: Text.WordWrap
-                  text: (!root.chromeInstalled ? "Chrome unavailable"
-                        : root.chromeCaptured ? "Chrome saved"
-                        : "Chrome not in snapshot")
-                        + "  ·  "
-                        + (!root.ghosttyInstalled ? "Ghostty unavailable"
-                           : root.ghosttyCaptured ? "Ghostty saved"
-                           : "Ghostty not in snapshot")
+                  text: "No restorable apps are installed."
                   color: root.dim
                   font.family: Style.font.family
                   font.pixelSize: Style.font.caption
@@ -1215,15 +1103,10 @@ Panel {
                 Text {
                   textFormat: Text.PlainText
                   width: parent.width
-                  visible: root.browserRestoreOutput !== "" || root.browserRestoreError !== ""
-                            || root.ghosttyRestoreOutput !== "" || root.ghosttyRestoreError !== ""
+                  visible: root.restoreAppOutput !== "" || root.restoreAppError !== ""
                   wrapMode: Text.WordWrap
-                  text: root.browserRestoreError !== "" ? root.browserRestoreError
-                        : root.ghosttyRestoreError !== "" ? root.ghosttyRestoreError
-                        : root.browserRestoreOutput !== "" ? root.browserRestoreOutput
-                        : root.ghosttyRestoreOutput
-                  color: (root.browserRestoreError !== "" || root.ghosttyRestoreError !== "")
-                         ? Commons.Color.urgent : root.dim
+                  text: root.restoreAppError !== "" ? root.restoreAppError : root.restoreAppOutput
+                  color: root.restoreAppError !== "" ? Commons.Color.urgent : root.dim
                   font.family: Style.font.family
                   font.pixelSize: Style.font.caption
                 }
@@ -1477,7 +1360,7 @@ Panel {
                         bordered: true
                         focusable: true
                         enabled: !root.mockMode && !restoreNamedProc.running && !restoreProc.running
-                                 && !browserRestoreProc.running && !ghosttyRestoreProc.running
+                                 && !restoreAppProc.running
                         onClicked: {
                           restoreNamedProc.name = modelData.name
                           root.savedMessage = "Restoring \"" + modelData.name + "\"…"

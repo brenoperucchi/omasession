@@ -477,7 +477,7 @@ SHAREABLE_NOTES = (
     re.compile(r"^terminals: \d+, \d+ with no program saved, \d+ whose folder is gone, "
                r"\d+ with no folder saved$"),
     re.compile(r"^previous boot: (last entry .*|no entries|journal unreadable|gave up after \d+s)$"),
-    re.compile(r"^(nothing to restore(: all saved windows excluded by appRestoreGhostty=false)?"
+    re.compile(r"^(nothing to restore(: all saved windows excluded by (?:appRestoreGhostty=false|restoreExcludedApps))?"
                r"|no saved windows for \S+)$"),
     re.compile(r"^… and \d+ more in the log$"),
 )

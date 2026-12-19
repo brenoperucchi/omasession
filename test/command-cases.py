@@ -22,14 +22,14 @@ class CommandCases(unittest.TestCase):
         )
         self.assertIsNotNone(match)
         body = match.group("body")
-        self.assertIn('google-chrome) filter="google-chrome"', body)
+        self.assertIn('apps.py" primary "$app"', body)
         self.assertIn('python3 "$LIB/replay.py" --app "$filter"', body)
         self.assertNotIn('cmd_restore_browser google-chrome', body)
 
-    def test_panel_chrome_action_uses_app_restore(self) -> None:
+    def test_panel_app_action_uses_app_restore(self) -> None:
         panel = (ROOT / "Panel.qml").read_text(encoding="utf-8")
         self.assertIn(
-            'command: [root.cliPath, "restore-app", "google-chrome"]',
+            'command: [root.cliPath, "restore-app", root.restoreAppId]',
             panel,
         )
 

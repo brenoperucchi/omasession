@@ -51,7 +51,7 @@ class PanelCases(unittest.TestCase):
 
     def test_app_toggles_are_blocked_when_the_cli_is_unavailable(self) -> None:
         source = PANEL.read_text(encoding="utf-8")
-        for toggle_id in ("chromeToggle", "ghosttyToggle"):
+        for toggle_id in ("appToggle",):
             match = re.search(
                 rf"id:\s*{toggle_id}\b(?P<body>.*?)(?=\n\s*foreground:)",
                 source,
