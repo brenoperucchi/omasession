@@ -8,6 +8,7 @@ import QtQuick.Controls
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // OmaSession's bar surface.
@@ -612,7 +613,7 @@ Panel {
                                                 ? status.appRestoreGhostty : true)
   readonly property bool attention:    guardRefused
 
-  readonly property color fg: bar ? bar.foreground : Color.foreground
+  readonly property color fg: bar ? bar.foreground : Commons.Color.foreground
   readonly property color dim: Qt.darker(fg, 1.55)
 
   // A snapshot going stale is the failure the user cannot see any other way:
@@ -817,7 +818,7 @@ Panel {
               width: parent.width
               height: missingText.implicitHeight + Style.space(12)
               radius: Style.space(3)
-              color: Qt.rgba(Color.urgent.r, Color.urgent.g, Color.urgent.b, 0.10)
+              color: Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.10)
               Text {
                 textFormat: Text.PlainText
                 id: missingText
@@ -838,7 +839,7 @@ Panel {
               width: parent.width
               height: errorText.implicitHeight + Style.space(12)
               radius: Style.space(3)
-              color: Qt.rgba(Color.urgent.r, Color.urgent.g, Color.urgent.b, 0.10)
+              color: Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.10)
               Text {
                 textFormat: Text.PlainText
                 id: errorText
@@ -875,7 +876,7 @@ Panel {
                   text: root.comingBack === root.windowCount
                         ? "All " + root.windowCount + " come back"
                         : root.comingBack + " of " + root.windowCount + " come back"
-                  color: root.unresolvable > 0 ? Color.urgent : root.fg
+                  color: root.unresolvable > 0 ? Commons.Color.urgent : root.fg
                   font.family: Style.font.family
                   font.pixelSize: Style.font.subtitle
                 }
@@ -898,7 +899,7 @@ Panel {
                       height: ruler.height
                       radius: height / 2
                       color: modelData.resolvable
-                             ? Color.accent
+                             ? Commons.Color.accent
                              : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.18)
                     }
                   }
@@ -950,7 +951,7 @@ Panel {
               width: parent.width
               height: automationText.implicitHeight + Style.space(12)
               radius: Style.space(3)
-              color: Qt.rgba(Color.urgent.r, Color.urgent.g, Color.urgent.b, 0.10)
+              color: Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.10)
               Text {
                 textFormat: Text.PlainText
                 id: automationText
@@ -970,7 +971,7 @@ Panel {
               width: parent.width
               height: refusedText.implicitHeight + Style.space(12)
               radius: Style.space(3)
-              color: Qt.rgba(Color.urgent.r, Color.urgent.g, Color.urgent.b, 0.14)
+              color: Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.14)
               Text {
                 textFormat: Text.PlainText
                 id: refusedText
@@ -1051,7 +1052,7 @@ Panel {
                     BorderSurface {
                       anchors.fill: parent
                       color: "transparent"
-                      borderSpec: Border.controlSpec("normal", root.fg, Color.accent)
+                      borderSpec: Border.controlSpec("normal", root.fg, Commons.Color.accent)
                       radius: Style.cornerRadius
                     }
 
@@ -1128,7 +1129,7 @@ Panel {
                     BorderSurface {
                       anchors.fill: parent
                       color: "transparent"
-                      borderSpec: Border.controlSpec("normal", root.fg, Color.accent)
+                      borderSpec: Border.controlSpec("normal", root.fg, Commons.Color.accent)
                       radius: Style.cornerRadius
                     }
 
@@ -1222,7 +1223,7 @@ Panel {
                         : root.browserRestoreOutput !== "" ? root.browserRestoreOutput
                         : root.ghosttyRestoreOutput
                   color: (root.browserRestoreError !== "" || root.ghosttyRestoreError !== "")
-                         ? Color.urgent : root.dim
+                         ? Commons.Color.urgent : root.dim
                   font.family: Style.font.family
                   font.pixelSize: Style.font.caption
                 }
@@ -1322,9 +1323,9 @@ Panel {
                     width: Math.max(modelData.box.w * screenMap.scale, 4)
                     height: Math.max(modelData.box.h * screenMap.scale, 4)
                     radius: Style.space(2)
-                    color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, modelData.floating ? 0.10 : 0.18)
+                    color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, modelData.floating ? 0.10 : 0.18)
                     border.width: modelData.floating ? 2 : 1
-                    border.color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.8)
+                    border.color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.8)
                     clip: true
                     Column {
                       anchors.fill: parent
@@ -1412,7 +1413,7 @@ Panel {
                   Text {
                     textFormat: Text.PlainText
                     text: modelData.title
-                    color: Color.accent
+                    color: Commons.Color.accent
                     font.family: Style.font.family
                     font.pixelSize: Style.font.caption
                   }
@@ -1514,7 +1515,7 @@ Panel {
                 width: parent.width
                 wrapMode: Text.WordWrap
                 text: root.reportMessage
-                color: root.reportFailed ? Color.urgent : root.dim
+                color: root.reportFailed ? Commons.Color.urgent : root.dim
                 font.family: Style.font.family
                 font.pixelSize: Style.font.caption
               }
@@ -1649,7 +1650,7 @@ Panel {
                       width: parent.width
                       wrapMode: Text.WordWrap
                       text: root.restoreOutcome(modelData)
-                      color: restoreRow.bad ? Color.urgent : root.dim
+                      color: restoreRow.bad ? Commons.Color.urgent : root.dim
                       font.family: Style.font.family
                       font.pixelSize: Style.font.caption
                     }
@@ -1664,7 +1665,7 @@ Panel {
                         width: restoreCol.width
                         wrapMode: Text.Wrap
                         text: modelData
-                        color: Color.urgent
+                        color: Commons.Color.urgent
                         font.family: Style.font.family
                         font.pixelSize: Style.font.caption
                       }
@@ -1722,7 +1723,7 @@ Panel {
                     textFormat: Text.PlainText
                     visible: root.multiMonitor
                     text: modelData.mon
-                    color: Color.accent
+                    color: Commons.Color.accent
                     font.family: Style.font.family
                     font.pixelSize: Style.font.caption
                   }
@@ -1776,7 +1777,7 @@ Panel {
                             visible: text !== ""
                             text: !modelData.resolvable ? "no command"
                                   : (modelData.warn || "")
-                            color: Color.urgent
+                            color: Commons.Color.urgent
                             font.family: Style.font.family
                             font.pixelSize: Style.font.caption
                           }
