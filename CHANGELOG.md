@@ -4,6 +4,12 @@ User-visible changes to OmaSession are recorded here. Marketplace verification
 is a separate process tied to the exact repository commit in its verification
 request.
 
+## 0.6.8 (2026-12-19)
+
+- The Apps tab lists every installed app OmaSession can restore (Chrome, Chromium, Brave, Vivaldi, Helium, Ghostty, and Zed). Each one has a switch, on by default. Turn one off and it stays out of the session restore, and a browser stays out of workspace repair. Each app also has its own button to reopen only its windows. The choice is saved as `restoreExcludedApps`, a comma separated list, and `appRestoreGhostty=false` still counts until you set that key. The separate Chrome repair switch is gone from the panel. `browserRepairChrome` still works from the config file.
+
+- The panel qualifies its colors as `Commons.Color`, which Omarchy 4.5 and later need now that Qt 6.12 has its own `Color` type.
+
 ## 0.6.7 (2026-12-17)
 
 - Hyprland tab groups come back as one tile. A snapshot records each group's tab order, the front tab, and whether the group is locked. Restore rebuilds the group before the Dwindle splits, so the group counts as a single tile. When the live tabs already match, restore only selects the saved tab and sets the lock, and tabs in a different order are put back in the saved order. If a live group holds a window outside the restore, the group stays together and the restore reports a partial result. Thanks to [Eric Eilebrecht](https://github.com/ericeil). [PR #24](https://github.com/brenoperucchi/omasession/pull/24)

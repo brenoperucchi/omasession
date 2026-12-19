@@ -48,7 +48,7 @@ Panel {
 
   readonly property string cliPath:
     Quickshell.env("HOME") + "/.config/omarchy/plugins/brenoperucchi.omasession/bin/omasession"
-  readonly property string pluginVersion: "0.6.7"
+  readonly property string pluginVersion: "0.6.8"
 
   readonly property var mockApps: ([
     { "id": "google-chrome", "label": "Google Chrome", "kind": "browser",  "installed": true,  "captured": true,  "restoreEnabled": true },
