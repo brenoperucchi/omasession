@@ -201,23 +201,22 @@ disable only Chrome's automatic repair while leaving the other browsers on.
 ### 5.2 Explicit Chrome repair
 
 The panel exposes a labeled **Google Chrome** action in the **Apps** tab below
-the session summary. Its compact unlabeled toggle controls
-`browserRepairChrome`; the button calls `omasession restore-app google-chrome`,
+the session summary. Its compact unlabeled toggle controls whether Chrome is in
+`restoreExcludedApps`; the button calls `omasession restore-app google-chrome`,
 which filters the saved replay to Chrome, asks Chrome to restore its own windows
 and tabs, and then applies the saved workspace placement. When Chrome is already
 running, the replay preserves its current windows; `restore-browser
 google-chrome` remains the explicit repair command for moving those existing
 windows without launching a new session. The native `restore-app` path may
 prepare the stopped profile's guarded restore metadata before launching it;
-the live profile is never rewritten. When the global
-`browserRepair` master is off, or when the plugin CLI is unavailable, the panel
-leaves this toggle disabled and explains the block. The equivalent CLI commands
+the live profile is never rewritten. When the plugin CLI is unavailable, the
+panel leaves the toggles disabled. The equivalent CLI commands
 are useful when the panel is closed or when a user wants to repeat the action
 manually.
 
 ### 5.3 Explicit app restoration
 
-The panel keeps Chrome and Ghostty as separate app cards. The
+The panel keeps one card per installed restorable app (browsers, Ghostty, Zed). The
 restore-app google-chrome command filters the saved replay to Chrome and keeps
 Chrome's native tab restoration in the loop; restore-app ghostty filters the
 saved session to Ghostty and runs the normal replay path, so an existing

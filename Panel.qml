@@ -88,6 +88,11 @@ Panel {
   // ── real status, from the CLI ─────────────────────────────────────────────
   property bool cliMissing: false
   property var excludedOverride: null
+  // True from a successful selection write until a status read that started
+  // after it has landed. The optimistic list stays and the toggles stay
+  // blocked meanwhile, so a second toggle never starts from a stale list.
+  property bool awaitFreshStatus: false
+  property bool freshStatusRead: false
   property bool checking: false
   property bool refreshQueued: false
   property string lastError: ""
@@ -114,6 +119,7 @@ Panel {
       return
     }
     checking = true
+    freshStatusRead = awaitFreshStatus
     statusProc.running = true
   }
 
@@ -128,6 +134,11 @@ Panel {
           root.realStatus = JSON.parse(text)
           root.cliMissing = false
           root.lastError = ""
+          if (root.freshStatusRead) {
+            root.excludedOverride = null
+            root.awaitFreshStatus = false
+            root.freshStatusRead = false
+          }
         } catch (e) {
           // A CLI that changed shape or printed a stray line is not the same
           // failure as one that is simply not there -- and binding straight
@@ -139,6 +150,13 @@ Panel {
     }
     onExited: function(code) {
       root.checking = false
+      if (root.freshStatusRead) {
+        // The read that was meant to confirm the write failed: drop the
+        // optimistic list and show whatever the last good status said.
+        root.excludedOverride = null
+        root.awaitFreshStatus = false
+        root.freshStatusRead = false
+      }
       if (code !== 0 && root.realStatus === null) {
         // exit 127 from the shell (command not found) is the common case on a
         // machine where `install` never ran; anything else still means the
@@ -458,7 +476,14 @@ Panel {
     property string csv: ""
     command: [root.cliPath, "config", "set", "restoreExcludedApps", csv]
     onExited: function(code) {
-      root.excludedOverride = null
+      if (code === 0) {
+        root.awaitFreshStatus = true
+      } else {
+        // Nothing was saved: go back to the confirmed list and say so.
+        root.excludedOverride = null
+        root.restoreAppOutput = ""
+        root.restoreAppError = "Could not save the app selection (exit " + code + ")"
+      }
       root.refresh()
     }
   }
@@ -470,7 +495,8 @@ Panel {
   }
 
   function setAppIncluded(id, on) {
-    if (appExcludeProc.running) return
+    if (appExcludeProc.running || awaitFreshStatus) return
+    restoreAppError = ""
     var next = effectiveExcluded.filter(function(x) { return x !== id })
     if (!on) next.push(id)
     excludedOverride = next
@@ -1029,8 +1055,9 @@ Panel {
                         anchors.leftMargin: Style.spacing.sm
                         anchors.verticalCenter: parent.verticalCenter
                         checked: appCard.included
-                        busy: appExcludeProc.running
-                        enabled: !root.mockMode && !root.cliMissing && !appExcludeProc.running
+                        busy: appExcludeProc.running || root.awaitFreshStatus
+                        enabled: !root.mockMode && !root.cliMissing
+                                 && !appExcludeProc.running && !root.awaitFreshStatus
                         foreground: root.fg
                         cursorRing: false
                         onToggled: {

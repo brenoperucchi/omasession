@@ -66,6 +66,22 @@ class PanelCases(unittest.TestCase):
             self.assertIn("!root.cliMissing", expression, toggle_id)
 
 
+    def test_selection_survives_until_a_fresh_status_confirms_it(self) -> None:
+        source = PANEL.read_text(encoding="utf-8")
+        exited = re.search(r"id:\s*appExcludeProc\b(?P<body>.*?)\n  \}\n", source, re.DOTALL)
+        self.assertIsNotNone(exited)
+        body = exited.group("body")
+        self.assertIn("root.awaitFreshStatus = true", body)
+        # The override is dropped on failure only, never on a successful write.
+        ok_branch, _, fail_branch = body.partition("} else {")
+        self.assertNotIn("excludedOverride = null", ok_branch)
+        self.assertIn("excludedOverride = null", fail_branch)
+        self.assertIn("Could not save the app selection", fail_branch)
+        self.assertRegex(source, r"if \(root\.freshStatusRead\)\s*\{\s*root\.excludedOverride = null")
+        self.assertIn("freshStatusRead = awaitFreshStatus", source)
+        self.assertIn("if (appExcludeProc.running || awaitFreshStatus) return", source)
+        self.assertIn("!root.awaitFreshStatus", source)
+
     def test_apps_and_log_are_tabs_like_the_others(self) -> None:
         source = PANEL.read_text(encoding="utf-8")
         tabs = re.search(r"id:\s*viewTabs\b(?P<body>.*?)\n\s*\}\n", source, re.DOTALL)

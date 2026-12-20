@@ -79,8 +79,13 @@ def excluded_from_config(config) -> list[str]:
     appRestoreGhostty=false excludes ghostty."""
     if not isinstance(config, dict):
         return []
-    if config.get("restoreExcludedApps") is not None:
-        return parse_ids(config["restoreExcludedApps"])
+    raw = config.get("restoreExcludedApps")
+    if isinstance(raw, list) and all(isinstance(x, str) for x in raw):
+        raw = ",".join(raw)  # a hand-edited JSON array of ids
+    if isinstance(raw, str):
+        return parse_ids(raw)
+    # Absent or any other type (number, object...): treated as not set, so the
+    # legacy appRestoreGhostty switch still applies.
     if config.get("appRestoreGhostty") in (False, "false"):
         return ["ghostty"]
     return []

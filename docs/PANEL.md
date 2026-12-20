@@ -39,14 +39,15 @@ Desde 2026-11-02 tudo o que vem depois do resumo fica em abas:
    régua, workspaces/monitores e horário), `Save now`/`Restore session`, os
    avisos e uma linha de abas: **Windows**, **Layout**, **Saved**, **Apps** e
    **Log**.
-3. A aba **Apps** tem dois cards independentes, **Google Chrome** e
-   **Ghostty**, cada um com um toggle compacto à esquerda. O Chrome grava
-   browserRepairChrome e mantém a ação manual de mover janelas abertas; o
-   Ghostty grava appRestoreGhostty e chama restore-app ghostty, adotando uma
-   janela aberta ou lançando o comando salvo. O CLI detecta se cada executável
-   está instalado e se há uma janela no snapshot; o card continua visível
-   quando o app está fechado e fica desativado se o executável não existir. O
-   resultado da última ação aparece logo abaixo.
+3. A aba **Apps** tem um card por app instalado que o OmaSession restaura
+   (navegadores, Ghostty, Zed), cada um com um toggle compacto à esquerda.
+   Todos começam ligados; desligar um app o exclui do restore completo e do
+   reparo de workspaces dos navegadores. O toggle grava restoreExcludedApps e o
+   botão do card chama restore-app <id>, que ignora a exclusão. O CLI informa
+   se cada executável está instalado e se há uma janela no snapshot; apps não
+   instalados não aparecem. Enquanto uma gravação não é confirmada por um novo
+   status, os toggles ficam bloqueados. O resultado da última ação aparece
+   logo abaixo.
 4. A aba **Log** lê `omasession restores --json` e lista os restores
    guardados, do mais novo para o mais antigo, com o placar de cada um. O
    aberto mostra os problemas em vermelho e o contexto em cinza, com **Open
@@ -213,9 +214,8 @@ Um `Process` (`Quickshell.Io`) por operação:
   (fire-and-forget); os dois chamam `root.refresh()` no `onExited`,
   **independente do código de saída** — a recusa do guard é dado a mostrar no
   banner, não motivo para esconder o resultado.
-- configProc, browserRepairProc e ghosttyRestoreConfigProc são como os toggles escrevem:
-  omasession config set restoreOnLogin true|false, browserRepairChrome
-  true|false ou appRestoreGhostty true|false. É o único caminho de escrita, e existe porque DESIGN.md §6
+- configProc e appExcludeProc são como os toggles escrevem:
+  omasession config set restoreOnLogin true|false ou restoreExcludedApps <ids>. É o único caminho de escrita, e existe porque DESIGN.md §6
   proíbe o QML de tocar em arquivo nenhum diretamente — inclusive
   `config.json`.
 - `browserRestoreProc` chama `omasession restore-app google-chrome` pelo

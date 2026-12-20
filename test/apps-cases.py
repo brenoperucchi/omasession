@@ -53,6 +53,16 @@ class Exclusion(unittest.TestCase):
         self.assertEqual(apps.excluded_from_config(
             {"restoreExcludedApps": "zed, nope,ghostty,zed"}), ["ghostty", "zed"])
 
+    def test_hand_edited_array_is_accepted(self) -> None:
+        self.assertEqual(apps.excluded_from_config(
+            {"restoreExcludedApps": ["zed", "ghostty"]}), ["ghostty", "zed"])
+
+    def test_wrong_type_counts_as_absent_and_keeps_legacy(self) -> None:
+        for bad in (3, {"a": 1}, True, [1, 2]):
+            self.assertEqual(apps.excluded_from_config(
+                {"restoreExcludedApps": bad, "appRestoreGhostty": False}),
+                ["ghostty"], bad)
+
     def test_validate(self) -> None:
         self.assertEqual(apps.validate_csv("zed,ghostty,zed"), "ghostty,zed")
         self.assertEqual(apps.validate_csv(""), "")
