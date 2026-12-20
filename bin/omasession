@@ -228,6 +228,7 @@ excluded_apps() { # excluded_apps [raw_json]
     else
         local rc; raw="$(safe_read "$CONFIG_DIR" config.json)" && rc=0 || rc=$?
         (( rc == 0 || rc == 3 || rc == 4 )) || safe_read_die "$rc" "$CONFIG"
+        (( rc != 4 )) || err "config.json is over the size limit; restoring all apps"
     fi
     [[ -n "$raw" ]] || return 0
     # If the list cannot be read, restore everything but say so, instead of

@@ -218,21 +218,20 @@ Um `Process` (`Quickshell.Io`) por operação:
   omasession config set restoreOnLogin true|false ou restoreExcludedApps <ids>. É o único caminho de escrita, e existe porque DESIGN.md §6
   proíbe o QML de tocar em arquivo nenhum diretamente — inclusive
   `config.json`.
-- `browserRestoreProc` chama `omasession restore-app google-chrome` pelo
-  botão identificado **Google Chrome** na aba **Apps**. O
+- `restoreAppProc` chama `omasession restore-app <id>` pelo botão de cada card
+  da aba **Apps** (por exemplo **Google Chrome**). O
   filtro app-only deixa o próprio Chrome restaurar as abas antes de o replay
-  mover as janelas para seus workspaces salvos. O toggle compacto da mesma linha grava `browserRepairChrome`; ligado, ele permite a
-  correção automática após um restart do Chrome, e desligado deixa apenas a
-  ação manual. A configuração global `browserRepair=false` continua sendo o
-  interruptor mestre para todos os navegadores suportados. A ação é explícita e app-only: move as janelas para os workspaces salvos; se o Chrome estiver fechado, pode iniciá-lo e preparar somente o metadata guardado do perfil para a restauração nativa. O perfil vivo nunca é reescrito. O `stdout`/`stderr` e o código de saída ficam num resultado logo
+  mover as janelas para seus workspaces salvos. O toggle compacto do card grava
+  `restoreExcludedApps`; `browserRepairChrome` e `browserRepair` continuam
+  existindo só como configuração do CLI. A ação é explícita e app-only: move as janelas para os workspaces salvos; se o Chrome estiver fechado, pode iniciá-lo e preparar somente o metadata guardado do perfil para a restauração nativa. O perfil vivo nunca é reescrito. O `stdout`/`stderr` e o código de saída ficam num resultado logo
   abaixo do botão, separado do status do último save, então lock ocupado e
   reparo incompleto permanecem visíveis no painel.
 - O backend expõe `apps` (id, label, kind, installed, captured, restoreEnabled) e
   `excludedApps` em `status --json`; a exclusão é gravada com
   `config set restoreExcludedApps <ids separados por vírgula>` (vazio limpa) e
   `appRestoreGhostty` fica só como legado. `restore-app <id>` aceita qualquer id.
-- ghosttyRestoreProc chama omasession restore-app ghostty. O filtro app-only
-  reutiliza o replay normal e não altera o snapshot.
+- Para Ghostty e Zed, `restore-app <id>` reutiliza o replay normal filtrado ao
+  app e não altera o snapshot.
 - Refresh dispara em três gatilhos: ao carregar (`Component.onCompleted`), ao
   abrir o painel (`onOpenedChanged`, o que importa mais — o usuário está
   olhando agora), e um `Timer` de fundo (`max(10, intervalSec)` segundos) para

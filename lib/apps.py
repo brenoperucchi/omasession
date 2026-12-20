@@ -134,7 +134,8 @@ def main(argv) -> int:
         try:
             config = json.loads(sys.stdin.read() or "{}")
         except ValueError:
-            config = {}
+            print("config.json is not valid JSON", file=sys.stderr)
+            return 2
         print(",".join(excluded_from_config(config)))
     elif cmd == "primary":
         app = BY_ID.get(argv[2]) if len(argv) > 2 else None

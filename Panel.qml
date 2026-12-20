@@ -151,11 +151,13 @@ Panel {
     onExited: function(code) {
       root.checking = false
       if (root.freshStatusRead) {
-        // The read that was meant to confirm the write failed: drop the
-        // optimistic list and show whatever the last good status said.
-        root.excludedOverride = null
-        root.awaitFreshStatus = false
+        // The read that was meant to confirm the write failed. The write did
+        // succeed, so keep the optimistic list and the block: the next valid
+        // status (the background timer) reconciles it, and no toggle can start
+        // from the list as it was before the write.
         root.freshStatusRead = false
+        root.restoreAppOutput = ""
+        root.restoreAppError = "Could not confirm the app selection yet; retrying"
       }
       if (code !== 0 && root.realStatus === null) {
         // exit 127 from the shell (command not found) is the common case on a

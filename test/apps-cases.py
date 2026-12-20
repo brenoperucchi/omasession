@@ -53,6 +53,12 @@ class Exclusion(unittest.TestCase):
         self.assertEqual(apps.excluded_from_config(
             {"restoreExcludedApps": "zed, nope,ghostty,zed"}), ["ghostty", "zed"])
 
+    def test_invalid_json_is_an_error_not_an_empty_list(self) -> None:
+        r = subprocess.run([sys.executable, str(ROOT / "lib" / "apps.py"), "excluded"],
+                           input='{"restoreExcludedApps":', capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(r.stdout, "")
+
     def test_hand_edited_array_is_accepted(self) -> None:
         self.assertEqual(apps.excluded_from_config(
             {"restoreExcludedApps": ["zed", "ghostty"]}), ["ghostty", "zed"])
