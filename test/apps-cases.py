@@ -197,16 +197,18 @@ class Cli(unittest.TestCase):
         return self.cli("restore")
 
     def test_restore_stops_when_the_config_cannot_be_read(self) -> None:
-        for bad in ('{"restoreExcludedApps":', "x" * 5):
+        for bad in ('{"restoreExcludedApps":', "x" * 5, "", "\n\n", "null", "[]",
+                    " " * (8 * 1024 * 1024 + 1)):
             r = self.restore_with_config(bad)
             self.assertNotEqual(r.returncode, 0, bad)
-            self.assertIn("exclusion list is unknown", r.stderr)
+            self.assertIn("exclusion list", r.stderr)
             self.assertIn("refusing to restore until config.json can be read", r.stderr)
 
     def test_restore_goes_on_when_the_config_is_missing_or_valid(self) -> None:
         for good in (None, '{"restoreExcludedApps":"zed"}', '{}'):
             r = self.restore_with_config(good)
             self.assertNotIn("refusing to restore until config.json", r.stderr, good)
+            self.assertIn("nothing to restore", r.stdout + r.stderr, good)
 
     def test_restore_app_ignores_an_unreadable_config(self) -> None:
         (self.config / "omasession").mkdir(parents=True, exist_ok=True)
