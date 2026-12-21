@@ -56,7 +56,7 @@ Change settings in the panel where available, or use `"$OMASESSION" config set <
 | `restoreOnLogin` | `true` | Restore the last snapshot after login. |
 | `browserRepair` | `true` | Move reopened browser windows back to their saved workspaces. |
 | `browserRepairChrome` | `true` | Include Chrome in workspace repair after a browser restart. |
-| `restoreExcludedApps` | `"ghostty,zed"` | Apps left out of the full restore and of browser workspace repair. Comma-separated ids: `google-chrome`, `chromium`, `brave-browser`, `vivaldi-stable`, `helium`, `ghostty`, `zed`. Empty (the default) restores everything; unknown ids are rejected. |
+| `restoreExcludedApps` | `"ghostty,zed"` | Apps left out of the full restore and of browser workspace repair. Comma-separated ids: `google-chrome`, `chromium`, `brave-browser`, `vivaldi-stable`, `helium`, `ghostty`, `zed`. Empty (the default) restores everything; unknown ids are rejected. If `config.json` exists but cannot be read, restore stops instead of guessing. |
 | `appRestoreGhostty` | `true` | Legacy. Only read when `restoreExcludedApps` is not set; `false` excludes Ghostty. |
 | `terminalPrograms` | `"nvim,btop"` | Restart these foreground terminal programs when possible. |
 | `restoreOrder` | `auto` | Restore windows in slot order when the layout exposes it. Use `true` or `false` to force the setting. |

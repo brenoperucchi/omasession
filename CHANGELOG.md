@@ -4,6 +4,10 @@ User-visible changes to OmaSession are recorded here. Marketplace verification
 is a separate process tied to the exact repository commit in its verification
 request.
 
+## 0.6.9 (2026-12-21)
+
+- Restore no longer guesses when `config.json` exists but cannot be read. A broken or oversized file used to count as an empty exclusion list, so an app you had switched off could reopen, and a browser's closed profile could be edited by the replay. Now the restore stops with an error before it starts, and a login restore is not used up, so you can fix the file and run `omasession restore`. A missing config still means first run defaults, `restore-app <id>` still works because you asked for that app, and saving keeps going but skips browser repair until the file is readable. Thanks to HANCORE-linux for the report in the marketplace review.
+
 ## 0.6.8 (2026-12-21)
 
 - The Apps tab lists every installed app OmaSession can restore (Chrome, Chromium, Brave, Vivaldi, Helium, Ghostty, and Zed). Each one has a switch, on by default. Turn one off and it stays out of the session restore, and a browser stays out of workspace repair. Each app also has its own button to reopen only its windows. The choice is saved as `restoreExcludedApps`, a comma separated list, and `appRestoreGhostty=false` still counts until you set that key. The separate Chrome repair switch is gone from the panel. `browserRepairChrome` still works from the config file.
