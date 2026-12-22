@@ -59,6 +59,19 @@ class Exclusion(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertEqual(r.stdout, "")
 
+    def test_parser_rejects_non_json_constants_and_invalid_utf8(self) -> None:
+        cases = [b'{"restoreExcludedApps":NaN}', b'{"restoreExcludedApps":Infinity}',
+                 b'{"restoreExcludedApps":-Infinity}', b'\xff\xfe{}',
+                 b'{"restoreExcludedApp\x00":"google-chrome"}']
+        for data in cases:
+            r = subprocess.run([sys.executable, str(ROOT / "lib" / "apps.py"), "excluded"],
+                               input=data, capture_output=True)
+            self.assertEqual(r.returncode, 2, data)
+            self.assertEqual(r.stdout, b"", data)
+        ok = subprocess.run([sys.executable, str(ROOT / "lib" / "apps.py"), "excluded"],
+                            input=b'{"restoreExcludedApps":"zed"}', capture_output=True)
+        self.assertEqual(ok.stdout.strip(), b"zed")
+
     def test_hand_edited_array_is_accepted(self) -> None:
         self.assertEqual(apps.excluded_from_config(
             {"restoreExcludedApps": ["zed", "ghostty"]}), ["ghostty", "zed"])
@@ -199,6 +212,7 @@ class Cli(unittest.TestCase):
     def test_restore_stops_when_the_config_cannot_be_read(self) -> None:
         for bad in ('{"restoreExcludedApps":', "x" * 5, "", "\n\n", "null", "[]",
                     '{"restoreExcludedApp\0":"google-chrome"}', "\xff\xfe{}",
+                    '{"restoreExcludedApps":NaN}',
                     "x" * 200000,
                     " " * (8 * 1024 * 1024 + 1)):
             r = self.restore_with_config(bad)

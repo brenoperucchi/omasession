@@ -136,8 +136,11 @@ def main(argv) -> int:
         if not data.strip():
             print("config.json is empty", file=sys.stderr)
             return 2
+        def _no_constant(name):
+            # NaN and Infinity are not JSON; Python's parser takes them anyway.
+            raise ValueError(name)
         try:
-            config = json.loads(data.decode("utf-8"))
+            config = json.loads(data.decode("utf-8"), parse_constant=_no_constant)
         except ValueError:  # includes UnicodeDecodeError
             print("config.json is not valid JSON", file=sys.stderr)
             return 2
