@@ -210,6 +210,22 @@ class Cli(unittest.TestCase):
             self.assertNotIn("refusing to restore until config.json", r.stderr, good)
             self.assertIn("nothing to restore", r.stdout + r.stderr, good)
 
+    def test_status_reports_an_unreadable_config(self) -> None:
+        (self.config / "omasession").mkdir(parents=True, exist_ok=True)
+        path = self.config / "omasession" / "config.json"
+        for text, readable in ((None, True), ("{}", True),
+                               ('{"restoreExcludedApps":"zed"}', True),
+                               ("{", False), ("", False), ("\n", False),
+                               ("null", False), ("x" * (8 * 1024 * 1024 + 1), False)):
+            if text is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_text(text)
+            status = self.status()
+            self.assertIs(status["configReadable"], readable, repr(text)[:30])
+            if not readable:
+                self.assertEqual(status["excludedApps"], [])
+
     def test_restore_app_ignores_an_unreadable_config(self) -> None:
         (self.config / "omasession").mkdir(parents=True, exist_ok=True)
         (self.config / "omasession" / "config.json").write_text("{")

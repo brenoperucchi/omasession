@@ -602,6 +602,10 @@ Panel {
   readonly property var effectiveExcluded: excludedOverride !== null
                                             ? excludedOverride
                                             : (status && status.excludedApps ? status.excludedApps : [])
+  // config.json exists but cannot be read: the exclusion list is unknown, the
+  // restore refuses to run, and the switches below would show a guess.
+  readonly property bool configUnreadable: !mockMode && status !== null && status !== undefined
+                                           && status.configReadable === false
   readonly property bool attention:    guardRefused
 
   readonly property color fg: bar ? bar.foreground : Commons.Color.foreground
@@ -1018,6 +1022,17 @@ Panel {
                 Text {
                   textFormat: Text.PlainText
                   width: parent.width
+                  visible: root.configUnreadable
+                  wrapMode: Text.WordWrap
+                  text: "config.json cannot be read, so restore is paused. Fix or remove the file, then run omasession restore."
+                  color: Commons.Color.urgent
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                }
+
+                Text {
+                  textFormat: Text.PlainText
+                  width: parent.width
                   wrapMode: Text.WordWrap
                   text: "Choose which apps come back when the session is restored, or reopen one app now."
                   color: root.fg
@@ -1058,7 +1073,7 @@ Panel {
                         anchors.verticalCenter: parent.verticalCenter
                         checked: appCard.included
                         busy: appExcludeProc.running || root.awaitFreshStatus
-                        enabled: !root.mockMode && !root.cliMissing
+                        enabled: !root.mockMode && !root.cliMissing && !root.configUnreadable
                                  && !appExcludeProc.running && !root.awaitFreshStatus
                         foreground: root.fg
                         cursorRing: false

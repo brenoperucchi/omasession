@@ -46,7 +46,7 @@ Desde 2026-11-02 tudo o que vem depois do resumo fica em abas:
    botão do card chama restore-app <id>, que ignora a exclusão. O CLI informa
    se cada executável está instalado e se há uma janela no snapshot; apps não
    instalados não aparecem. Enquanto uma gravação não é confirmada por um novo
-   status, os toggles ficam bloqueados. O resultado da última ação aparece
+   status, os toggles ficam bloqueados. Se o `config.json` existe mas não pode ser lido (`configReadable: false` no status), a aba avisa que o restore está pausado e os toggles ficam desabilitados. O resultado da última ação aparece
    logo abaixo.
 4. A aba **Log** lê `omasession restores --json` e lista os restores
    guardados, do mais novo para o mais antigo, com o placar de cada um. O

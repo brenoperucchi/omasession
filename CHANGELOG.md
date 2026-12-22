@@ -6,7 +6,7 @@ request.
 
 ## 0.6.9 (2026-12-21)
 
-- Restore no longer guesses when `config.json` exists but cannot be read. A broken or oversized file used to count as an empty exclusion list, so an app you had switched off could reopen, and a browser's closed profile could be edited by the replay. Now the restore stops with an error before it starts, and a login restore is not used up, so you can fix the file and run `omasession restore`. A missing config still means first run defaults, `restore-app <id>` still works because you asked for that app, and saving keeps going but skips browser repair until the file is readable. An empty file and a JSON value that is not an object count as unreadable too. Thanks to HANCORE-linux for the report in the marketplace review.
+- Restore no longer guesses when `config.json` exists but cannot be read. A broken or oversized file used to count as an empty exclusion list, so an app you had switched off could reopen, and a browser's closed profile could be edited by the replay. Now the restore stops with an error before it starts, and a login restore is not used up, so you can fix the file and run `omasession restore`. A missing config still means first run defaults, `restore-app <id>` still works because you asked for that app, and saving keeps going but skips browser repair until the file is readable. An empty file and a JSON value that is not an object count as unreadable too. The Apps tab says when this happens and pauses its switches, since the list it would show is unknown. Thanks to HANCORE-linux for the report in the marketplace review.
 
 ## 0.6.8 (2026-12-21)
 

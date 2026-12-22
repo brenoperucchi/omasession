@@ -590,9 +590,9 @@ status_json() {
     # rc==4 aceito aqui também, mesmo motivo do save_state acima.
     (( cfg_rc == 0 || cfg_rc == 3 || cfg_rc == 4 )) || safe_read_die "$cfg_rc" "$CONFIG"
 
-    local effective_apps='{}' apps_json='[]' excluded_json='[]'
+    local effective_apps='{}' apps_json='[]' excluded_json='[]' config_readable=true
     local apps_out
-    apps_out="$(OMASESSION_CFG_RAW="$cfg_raw" python3 - "$toml" "$LIB" 2>/dev/null <<'PY'
+    apps_out="$(OMASESSION_CFG_RAW="$cfg_raw" OMASESSION_CFG_RC="$cfg_rc" python3 - "$toml" "$LIB" 2>/dev/null <<'PY'
 import contextlib
 import io
 import json
@@ -611,12 +611,25 @@ for window in windows:
     app = window.get("app_id", "")
     if app:
         counts[app] = counts.get(app, 0) + 1
-try:
-    config = json.loads(os.environ.get("OMASESSION_CFG_RAW") or "{}")
-except ValueError:
-    config = {}
+# Same rule as `excluded_apps`: only a missing file is a first run. A file
+# that exists but cannot be read leaves the exclusion list unknown, and restore
+# refuses to run on it, so the panel has to say so.
+raw = os.environ.get("OMASESSION_CFG_RAW", "")
+rc = os.environ.get("OMASESSION_CFG_RC", "0")
+config = {}
+readable = True
+if rc == "4":
+    readable = False
+elif rc != "3":
+    try:
+        config = json.loads(raw)
+        readable = isinstance(config, dict)
+    except ValueError:
+        readable = False
+    if not readable:
+        config = {}
 excluded = apps.excluded_from_config(config)
-print(json.dumps({"counts": counts, "excluded": excluded,
+print(json.dumps({"counts": counts, "excluded": excluded, "readable": readable,
                   "apps": apps.status_apps(counts, excluded)}))
 PY
 )" || apps_out=''
@@ -624,6 +637,7 @@ PY
         effective_apps="$(jq -c .counts <<<"$apps_out")"
         apps_json="$(jq -c .apps <<<"$apps_out")"
         excluded_json="$(jq -c .excluded <<<"$apps_out")"
+        config_readable="$(jq -c .readable <<<"$apps_out")"
     fi
 
     local chrome_installed=false ghostty_installed=false
@@ -658,6 +672,7 @@ PY
         --argjson appRestoreGhostty "$ghostty_restore" \
         --argjson apps "$apps_json" \
         --argjson excludedApps "$excluded_json" \
+        --argjson configReadable "$config_readable" \
         --argjson chromeInstalled "$chrome_installed" \
         --argjson chromeCaptured "$chrome_captured" \
         --argjson ghosttyInstalled "$ghostty_installed" \
@@ -669,7 +684,7 @@ PY
           intervalSec:$intervalSec, restoreOnLogin:$restoreOnLogin,
           browserRepair:$browserRepair, browserRepairChrome:$browserRepairChrome,
           appRestoreGhostty:$appRestoreGhostty,
-          apps:$apps, excludedApps:$excludedApps,
+          apps:$apps, excludedApps:$excludedApps, configReadable:$configReadable,
           appAvailability:{googleChrome:{installed:$chromeInstalled,captured:$chromeCaptured},
                             ghostty:{installed:$ghosttyInstalled,captured:$ghosttyCaptured}},
           session:$session, usingFallback:$fallback, notes:$notes}'

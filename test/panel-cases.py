@@ -82,6 +82,14 @@ class PanelCases(unittest.TestCase):
         self.assertIn("if (appExcludeProc.running || awaitFreshStatus) return", source)
         self.assertIn("!root.awaitFreshStatus", source)
 
+    def test_unreadable_config_pauses_the_app_switches(self) -> None:
+        source = PANEL.read_text(encoding="utf-8")
+        self.assertIn("status.configReadable === false", source)
+        match = re.search(r"id:\s*appToggle\b(?P<body>.*?)(?=\n\s*foreground:)", source, re.DOTALL)
+        self.assertIsNotNone(match)
+        self.assertIn("!root.configUnreadable", match.group("body"))
+        self.assertIn("restore is paused", source)
+
     def test_apps_and_log_are_tabs_like_the_others(self) -> None:
         source = PANEL.read_text(encoding="utf-8")
         tabs = re.search(r"id:\s*viewTabs\b(?P<body>.*?)\n\s*\}\n", source, re.DOTALL)
