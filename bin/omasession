@@ -221,31 +221,32 @@ config_get() { # config_get <key> <default> [raw_json]
 
 # Effective list of apps left out of the full restore (csv of registry ids):
 # restoreExcludedApps wins when present, else legacy appRestoreGhostty=false.
-excluded_apps() { # excluded_apps [raw_json]
-    local raw rc=0
-    if (( $# >= 1 )); then
-        raw="$1"
-    else
-        raw="$(safe_read "$CONFIG_DIR" config.json)" && rc=0 || rc=$?
-        (( rc == 0 || rc == 3 || rc == 4 )) || safe_read_die "$rc" "$CONFIG"
-        if (( rc == 4 )); then
-            err "config.json is over the size limit, so the app exclusion list cannot be read"
-            return 1
-        fi
-    fi
-    # Only a missing file (rc 3) is a first run: nothing is excluded. A file
-    # that exists but is empty is as unreadable as a broken one.
-    (( rc == 3 )) && return 0
-    if [[ -z "${raw//[[:space:]]/}" ]]; then
-        err "config.json is empty, so the app exclusion list is unknown"
+#
+# The file goes straight from the safe reader into the parser, never through a
+# shell variable: `$(...)` silently drops NUL bytes, and a config damaged that
+# way could parse as a valid object with an empty list.
+excluded_apps() {
+    local out rc_read rc_parse list
+    out="$(safe_read "$CONFIG_DIR" config.json \
+            | python3 "$LIB/apps.py" excluded 2>/dev/null
+           printf '\n%s %s' "${PIPESTATUS[0]}" "${PIPESTATUS[1]}")"
+    read -r rc_read rc_parse <<<"${out##*$'\n'}"
+    list="${out%$'\n'*}"
+    # Only a missing file (rc 3) is a first run: nothing is excluded.
+    (( rc_read == 3 )) && return 0
+    if (( rc_read == 4 )); then
+        err "config.json is over the size limit, so the app exclusion list cannot be read"
         return 1
     fi
+    (( rc_read == 0 )) || safe_read_die "$rc_read" "$CONFIG"
     # A config that exists but cannot be read fails closed. Guessing "nothing
     # excluded" would reopen apps the user switched off, and a browser's closed
     # profile can be edited by the replay.
-    python3 "$LIB/apps.py" excluded <<<"$raw" 2>/dev/null && return 0
-    err "config.json cannot be read, so the app exclusion list is unknown"
-    return 1
+    if (( rc_parse != 0 )); then
+        err "config.json cannot be read, so the app exclusion list is unknown"
+        return 1
+    fi
+    printf '%s\n' "$list"
 }
 
 # ── hyprland ─────────────────────────────────────────────────────────────────
@@ -591,8 +592,15 @@ status_json() {
     (( cfg_rc == 0 || cfg_rc == 3 || cfg_rc == 4 )) || safe_read_die "$cfg_rc" "$CONFIG"
 
     local effective_apps='{}' apps_json='[]' excluded_json='[]' config_readable=true
+    # Same rule as restore and save: one function decides whether the list is
+    # readable, so the panel cannot disagree with what restore will do.
+    local excluded_csv
+    if ! excluded_csv="$(excluded_apps 2>/dev/null)"; then
+        config_readable=false
+        excluded_csv=""
+    fi
     local apps_out
-    apps_out="$(OMASESSION_CFG_RAW="$cfg_raw" OMASESSION_CFG_RC="$cfg_rc" python3 - "$toml" "$LIB" 2>/dev/null <<'PY'
+    apps_out="$(OMASESSION_EXCLUDED="$excluded_csv" python3 - "$toml" "$LIB" 2>/dev/null <<'PY'
 import contextlib
 import io
 import json
@@ -611,25 +619,8 @@ for window in windows:
     app = window.get("app_id", "")
     if app:
         counts[app] = counts.get(app, 0) + 1
-# Same rule as `excluded_apps`: only a missing file is a first run. A file
-# that exists but cannot be read leaves the exclusion list unknown, and restore
-# refuses to run on it, so the panel has to say so.
-raw = os.environ.get("OMASESSION_CFG_RAW", "")
-rc = os.environ.get("OMASESSION_CFG_RC", "0")
-config = {}
-readable = True
-if rc == "4":
-    readable = False
-elif rc != "3":
-    try:
-        config = json.loads(raw)
-        readable = isinstance(config, dict)
-    except ValueError:
-        readable = False
-    if not readable:
-        config = {}
-excluded = apps.excluded_from_config(config)
-print(json.dumps({"counts": counts, "excluded": excluded, "readable": readable,
+excluded = apps.parse_ids(os.environ.get("OMASESSION_EXCLUDED", ""))
+print(json.dumps({"counts": counts, "excluded": excluded,
                   "apps": apps.status_apps(counts, excluded)}))
 PY
 )" || apps_out=''
@@ -637,7 +628,6 @@ PY
         effective_apps="$(jq -c .counts <<<"$apps_out")"
         apps_json="$(jq -c .apps <<<"$apps_out")"
         excluded_json="$(jq -c .excluded <<<"$apps_out")"
-        config_readable="$(jq -c .readable <<<"$apps_out")"
     fi
 
     local chrome_installed=false ghostty_installed=false

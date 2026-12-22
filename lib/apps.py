@@ -131,9 +131,14 @@ def main(argv) -> int:
             print(exc, file=sys.stderr)
             return 2
     elif cmd == "excluded":
+        # Bytes, not text: a NUL or invalid UTF-8 is damage, not a default.
+        data = sys.stdin.buffer.read()
+        if not data.strip():
+            print("config.json is empty", file=sys.stderr)
+            return 2
         try:
-            config = json.loads(sys.stdin.read() or "{}")
-        except ValueError:
+            config = json.loads(data.decode("utf-8"))
+        except ValueError:  # includes UnicodeDecodeError
             print("config.json is not valid JSON", file=sys.stderr)
             return 2
         if not isinstance(config, dict):

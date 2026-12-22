@@ -198,6 +198,8 @@ class Cli(unittest.TestCase):
 
     def test_restore_stops_when_the_config_cannot_be_read(self) -> None:
         for bad in ('{"restoreExcludedApps":', "x" * 5, "", "\n\n", "null", "[]",
+                    '{"restoreExcludedApp\0":"google-chrome"}', "\xff\xfe{}",
+                    "x" * 200000,
                     " " * (8 * 1024 * 1024 + 1)):
             r = self.restore_with_config(bad)
             self.assertNotEqual(r.returncode, 0, bad)
@@ -216,13 +218,17 @@ class Cli(unittest.TestCase):
         for text, readable in ((None, True), ("{}", True),
                                ('{"restoreExcludedApps":"zed"}', True),
                                ("{", False), ("", False), ("\n", False),
-                               ("null", False), ("x" * (8 * 1024 * 1024 + 1), False)):
+                               ("null", False), ('{"restoreExcludedApp\0":"x"}', False),
+                               ("x" * 200000, False),
+                               ('{"restoreExcludedApps":"zed","pad":"' + "x" * 200000 + '"}', True), ("x" * (8 * 1024 * 1024 + 1), False)):
             if text is None:
                 path.unlink(missing_ok=True)
             else:
                 path.write_text(text)
             status = self.status()
             self.assertIs(status["configReadable"], readable, repr(text)[:30])
+            if text and text.startswith('{"restoreExcludedApps":"zed","pad"'):
+                self.assertEqual(status["excludedApps"], ["zed"])
             if not readable:
                 self.assertEqual(status["excludedApps"], [])
 
