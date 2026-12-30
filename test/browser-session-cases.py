@@ -307,7 +307,7 @@ class RepairProfile(unittest.TestCase):
                 tmp.symlink_to(outside)
 
         with patch.object(S.os, "fsync", side_effect=swap), self.assertRaises(OSError):
-            S._write_atomic(session_file, b"new")
+            S.write_atomic(session_file, b"new")
 
         self.assertFalse(session_file.is_symlink())
         self.assertEqual(session_file.read_bytes(), b"original")

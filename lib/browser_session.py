@@ -195,7 +195,7 @@ def _keep_backup(backups: Path, name: str, data: bytes) -> None:
         os.close(fd)
 
 
-def _write_atomic(path: Path, content: bytes) -> None:
+def write_atomic(path: Path, content: bytes) -> None:
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".omasession-")
     try:
         with os.fdopen(fd, "wb") as fh:
@@ -249,7 +249,7 @@ def repair_sessions(sessions: Path, backups: Path, max_windows: int) -> str:
         return f"left as is: {result.reason}"
 
     _keep_backup(backups, path.name, data)
-    _write_atomic(path, result.content)
+    write_atomic(path, result.content)
     note = (f"{result.before} -> {result.after} window(s), undid the closes "
             f"left by a window-by-window shutdown (original kept in "
             f"{backups / path.name})")

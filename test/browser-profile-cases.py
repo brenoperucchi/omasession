@@ -139,6 +139,32 @@ class ProfileCases(unittest.TestCase):
                     replay.repair_browser_session("helium", 2, ["Profile 1"])
                 repair.assert_not_called()
 
+    def test_a_swapped_temp_file_never_becomes_preferences(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Chromium"
+            prefs = root / "Default" / "Preferences"
+            prefs.parent.mkdir(parents=True)
+            prefs.write_text("{}")
+            outside = Path(tmp) / "outside"
+            outside.write_text("other")
+            real_fsync = os.fsync
+
+            def swap(fd):
+                real_fsync(fd)
+                for temp in prefs.parent.glob(".omasession-*"):
+                    temp.unlink()
+                    temp.symlink_to(outside)
+
+            with patch.object(replay, "profile_root", return_value=root), \
+                    patch.object(replay, "profile_in_use", return_value=False), \
+                    patch.object(replay, "browser_major_version", return_value=None), \
+                    patch.object(replay.os, "fsync", side_effect=swap):
+                self.assertFalse(replay.arm_browser_profile("chromium", "Default"))
+            self.assertFalse(prefs.is_symlink())
+            self.assertEqual(prefs.read_text(), "{}")
+            self.assertEqual(outside.read_text(), "other")
+            self.assertEqual([p.name for p in prefs.parent.iterdir()], ["Preferences"])
+
     def test_a_linked_profile_is_not_read_for_the_log(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root, _other = self.linked_profile(tmp, "Preferences")

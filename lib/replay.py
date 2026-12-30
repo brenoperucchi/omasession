@@ -32,14 +32,13 @@ import re
 import os
 import subprocess
 import sys
-import tempfile
 import time
 import traceback
 import tomllib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from browser_session import repair_sessions, session_window_count  # noqa: E402
+from browser_session import repair_sessions, session_window_count, write_atomic  # noqa: E402
 import apps as apps_registry  # noqa: E402
 import restore_log  # noqa: E402
 from resolve import skip_env_wrapper  # noqa: E402
@@ -1016,19 +1015,10 @@ def arm_browser_profile(app: str, profile: str = "Default") -> bool:
             if major is not None:
                 data.setdefault("browser", {})["last_whats_new_version"] = major
 
-            # Atomic: same directory, then replace. A crash mid-write used to leave
-            # a truncated Preferences behind, and this code runs at login on a
-            # machine whose GPU lockups are why the snapshot interval is short.
-            fd, tmp = tempfile.mkstemp(dir=str(prefs.parent), prefix=".omasession-")
-            try:
-                with os.fdopen(fd, "w") as fh:
-                    json.dump(data, fh)
-                    fh.flush()
-                    os.fsync(fh.fileno())
-                os.replace(tmp, prefs)
-            except BaseException:
-                Path(tmp).unlink(missing_ok=True)
-                raise
+            # Atomic: a crash mid-write used to leave a truncated Preferences
+            # behind, and this code runs at login on a machine whose GPU lockups
+            # are why the snapshot interval is short.
+            write_atomic(prefs, json.dumps(data).encode())
             return True
     except (OSError, json.JSONDecodeError) as exc:
         print(f"  ! could not arm {app} profile: {exc}")
