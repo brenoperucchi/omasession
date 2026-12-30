@@ -50,6 +50,9 @@ class RestoreCases(unittest.TestCase):
         self.focused: list[str] = []
         self.scripts = 0
         self.obey = True
+        self.reverse = False                # a workspace rule with the opposite direction
+        self.shown: list[str] = []
+        self.other = {"id": 6, "name": "6"}  # what the workspace's monitor shows
         self.enterContext(patch.object(S, "query", side_effect=self.query))
         self.enterContext(patch.object(S, "option", side_effect=lambda _: {"str": self.direction}))
         self.enterContext(patch.object(S, "read_state", side_effect=lambda addresses, _: {
@@ -59,7 +62,10 @@ class RestoreCases(unittest.TestCase):
 
     def query(self, command: str):
         if command == "workspaces":
-            return [{"id": 3, "tiledLayout": self.layout}]
+            return [{"id": 3, "tiledLayout": self.layout, "monitor": "M2"},
+                    {"name": "special:magic", "tiledLayout": self.layout, "monitor": "M1"}]
+        if command == "monitors":
+            return [{"name": "M1", "activeWorkspace": {"id": 1}}, {"name": "M2", "activeWorkspace": self.other}]
         if command == "activewindow":
             return {"address": "0xf"}
         if command == "activeworkspace":
@@ -81,15 +87,17 @@ class RestoreCases(unittest.TestCase):
         """Carry out the script the way Hyprland does: swapcol wraps around."""
         self.scripts += 1
         code = re.sub(r"\\(\d{3})", lambda m: chr(int(m[1])), code)  # replay.lua's escapes
+        self.shown += re.findall(r'focus\(\{workspace="?([^"}]+)', code)
         if self.obey:
-            for address, swap in re.findall(r'focus\(\{window="address:(0x\w+)"|(swapcol l)', code):
+            for address, swap in re.findall(r'focus\(\{window="address:(0x\w+)"|(swapcol [lr])', code):
                 if address:
                     self.focused.append(address)
                     continue
                 head = next(h for h in self.tape
                             if self.focused[-1] in self.groups.get(h, [h]))
                 at = self.tape.index(head)
-                self.tape[at - 1], self.tape[at] = self.tape[at], self.tape[at - 1]
+                to = (at + (1 if (swap == "swapcol r") != self.reverse else -1)) % len(self.tape)
+                self.tape[to], self.tape[at] = self.tape[at], self.tape[to]
         return "omasession-layout-ok"
 
     def restore(self, saved: dict[str, int], **extra):
@@ -128,7 +136,22 @@ class RestoreCases(unittest.TestCase):
         self.front = {"0xc": ("0xc2", False), "0xc2": ("0xc2", False)}
         self.restore({"0xa": 2, "0xb": 3, "0xc": 1, "0xc2": 1})
         self.assertEqual(self.tape, ["0xc", "0xa", "0xb"])
-        self.assertEqual(self.focused, ["0xc2", "0xf"])
+        self.assertEqual(self.focused, ["0xc2", "0xf"] * 2)
+
+    def test_the_other_monitor_shows_its_workspace_again(self) -> None:
+        self.restore({"0xa": 3, "0xb": 2, "0xc": 1})
+        self.assertEqual(set(self.shown), {"6"})
+        self.shown, self.tape = [], ["0xa", "0xb", "0xc"]
+        self.other = {"id": -1337, "name": "mail"}
+        self.restore({"0xa": 3, "0xb": 2, "0xc": 1})
+        self.assertEqual(set(self.shown), {"name:mail"})
+
+    def test_a_workspace_with_its_own_direction_is_left_alone(self) -> None:
+        self.reverse = True
+        result, _, log = self.restore({"0xa": 2, "0xb": 3, "0xc": 1})
+        self.assertEqual(self.tape, ["0xa", "0xb", "0xc"])
+        self.assertEqual((result.skipped, result.failed), (1, 0))
+        self.assertIn("did not move the column as expected", log)
 
     def test_what_a_swap_could_get_wrong_is_skipped(self) -> None:
         saved = {"0xa": 3, "0xb": 2, "0xc": 1}
@@ -145,11 +168,11 @@ class RestoreCases(unittest.TestCase):
         self.assertIn("front tab", self.restore(saved)[2])
         self.assertEqual(self.scripts, 0)
 
-    def test_an_order_that_did_not_change_is_a_failure(self) -> None:
+    def test_an_order_that_did_not_change_is_left_unchanged(self) -> None:
         self.obey = False
         result, _, log = self.restore({"0xa": 3, "0xb": 2, "0xc": 1})
-        self.assertEqual((result.failed, result.restored), (1, 0))
-        self.assertIn("did not end up in the saved order", log)
+        self.assertEqual((result.skipped, result.restored), (1, 0))
+        self.assertIn("did not move the column as expected", log)
 
     def test_other_layouts_are_left_to_their_own_restore(self) -> None:
         self.layout = "dwindle"

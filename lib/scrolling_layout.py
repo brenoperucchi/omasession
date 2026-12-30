@@ -31,7 +31,7 @@ def columns(clients, ws, axis, sign):
             raise ValueError("a window is fullscreen")
         found[frozenset(c.get("grouped") or [c["address"]])] = sign * c["at"][axis]
     if len(set(found.values())) != len(found):
-        raise ValueError("windows are stacked in a column")
+        raise ValueError("windows are stacked in a column, or a workspace rule sets its own direction")
     return sorted(found, key=found.get)
 
 
@@ -69,13 +69,16 @@ def restore_scrolling(specs, hypr, encode):
     if not groups:
         return result, handled
     try:
-        handled = {str(w["id"]) for w in query("workspaces")
-                   if w.get("tiledLayout") == "scrolling"} & groups.keys()
+        # A special workspace has no id.
+        on_monitor = {str(w.get("id")): w.get("monitor") for w in query("workspaces")
+                      if w.get("tiledLayout") == "scrolling"}
+        handled = on_monitor.keys() & groups.keys()
         if not handled:
             return result, handled
         axis, sign = DIRECTIONS[option("scrolling:direction")["str"]]
         focused = query("activewindow").get("address")
         active_ws = query("activeworkspace").get("id")
+        shown = {m["name"]: m["activeWorkspace"] for m in query("monitors")}
         cursor = query("cursorpos")
     except IPC_ERRORS as exc:
         print(f"[layout] scrolling: unavailable: {exc}; column order skipped")
@@ -107,20 +110,43 @@ def restore_scrolling(specs, hypr, encode):
             print(f"[layout] ws{ws}: {len(live)} columns already in order")
             continue
 
-        commands = []
-        for column, steps in moves:
+        def shift(column, steps, way="l"):
+            # "l" is towards the first column in every direction.
             address = min(column)
             address = front.get(address, address)
-            commands.append(f'hl.dsp.focus({{window={encode("address:" + address)}}})')
-            # "l" is towards the first column in every scrolling:direction.
-            commands += ['hl.dsp.layout("swapcol l")'] * steps
+            return [f'hl.dsp.focus({{window={encode("address:" + address)}}})',
+                    *[f'hl.dsp.layout("swapcol {way}")'] * steps]
+
         cleanup = []
+        # Focusing a window of a hidden workspace shows it on its monitor.
+        visible = shown.get(on_monitor[ws], {})
+        if visible.get("id") is not None and str(visible["id"]) != ws:
+            # A named workspace has a negative id, which would mean a relative one.
+            back = visible["id"] if visible["id"] > 0 else f"name:{visible['name']}"
+            cleanup.append(f'hl.dsp.focus({{workspace={encode(back)}}})')
         if focused:
             cleanup.append(f'hl.dsp.focus({{window={encode("address:" + focused)}}})')
         elif active_ws is not None:
             cleanup.append(f'hl.dsp.focus({{workspace={encode(active_ws)}}})')
         cleanup.append(f'hl.dsp.cursor.move({{x={encode(cursor["x"])},y={encode(cursor["y"])}}})')
         try:
+            # A workspace rule can set its own direction, and hyprctl does not
+            # report it. One swap shows whether this one runs the usual way.
+            (column, steps), rest = moves[0], moves[1:]
+            confirmed(hypr(checked_script(shift(column, 1), cleanup)))
+            slot, tried = live.index(column), list(live)
+            tried[slot - 1], tried[slot] = tried[slot], tried[slot - 1]
+            now = columns(query("clients"), ws, axis, sign)
+            if now != tried:
+                if now != live:
+                    confirmed(hypr(checked_script(shift(column, 1, "r"), cleanup)))
+                print(f"[layout] ws{ws}: a test swap did not move the column as expected, "
+                      "a workspace rule may set its own direction; column order left unchanged")
+                result.skipped += 1
+                continue
+            commands = shift(column, steps - 1)
+            for column, steps in rest:
+                commands += shift(column, steps)
             warning = confirmed(hypr(checked_script(commands, cleanup)))
             if warning:
                 print(f"[layout] ws{ws}: cleanup incomplete:{warning}")
