@@ -45,6 +45,7 @@ import restore_log  # noqa: E402
 from resolve import skip_env_wrapper  # noqa: E402
 from safe_fs import read_capped_path  # noqa: E402
 from groups import restore as restore_groups  # noqa: E402
+from scrolling_layout import restore_scrolling  # noqa: E402
 from tiled_layout import restore_tiled  # noqa: E402
 
 SESSION = Path.home() / ".local/share/omasession/sessions/last.toml"
@@ -1504,8 +1505,10 @@ def main() -> int:
     # app-only restore must not stretch half of a saved layout over the desk
     # just because its other apps have not been opened yet.
     affected_workspaces = {str(w.get("workspace", "1")) for w in windows}
-    layout = restore_tiled([w for w in all_windows
-                            if str(w.get("workspace", "1")) in affected_workspaces], hypr, lua)
+    affected = [w for w in all_windows if str(w.get("workspace", "1")) in affected_workspaces]
+    scrolling, scrolling_workspaces = restore_scrolling(affected, hypr, lua)
+    layout = restore_tiled([w for w in affected
+                            if str(w.get("workspace", "1")) not in scrolling_workspaces], hypr, lua)
     elapsed = time.monotonic() - started
 
     # Report against the screen, not against our own bookkeeping: reporting
@@ -1517,7 +1520,7 @@ def main() -> int:
     for c in sorted(on_screen, key=lambda c: (c["workspace"]["id"], c["class"])):
         w, h = c["size"]
         print(f"  ws{c['workspace']['id']}  {c['class']}  {w}x{h}  float={c['floating']}")
-    return 0 if ok == len(windows) and not layout.failed and grouped.restored == grouped.planned else 2
+    return 0 if ok == len(windows) and not layout.failed and not scrolling.failed and grouped.restored == grouped.planned else 2
 
 
 _log: restore_log.RestoreLog | None = None
