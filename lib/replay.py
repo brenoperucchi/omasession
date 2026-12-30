@@ -932,6 +932,22 @@ def profile_in_use(prefs: Path, comm_name: str) -> bool:
     return False
 
 
+@contextlib.contextmanager
+def pinned_dir(path: Path):
+    """Hold `path` open while it is rewritten; OSError if it is a link.
+
+    A linked profile or Sessions folder can point into another profile. The
+    path handed back names the open directory itself, so swapping the name
+    for a link afterwards changes nothing. Only the last component is
+    checked: the browser's own directory may live elsewhere through a link.
+    """
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        yield Path(f"/proc/self/fd/{fd}")
+    finally:
+        os.close(fd)
+
+
 def arm_browser_profile(app: str, profile: str = "Default") -> bool:
     """Make the profile restore its own session on the next launch.
 
@@ -953,7 +969,11 @@ def arm_browser_profile(app: str, profile: str = "Default") -> bool:
     if not valid_profile(profile):
         print(f"  ! ignoring browser profile {profile!r}: not a profile folder name")
         return False
-    prefs = profile_root(app) / profile / "Preferences"
+    folder = profile_root(app) / profile
+    prefs = folder / "Preferences"
+    if folder.is_symlink() or prefs.is_symlink():
+        print(f"  ! {app} profile {profile!r} goes through a link; leaving it alone")
+        return False
     if not prefs.is_file():
         return False
 
@@ -973,34 +993,38 @@ def arm_browser_profile(app: str, profile: str = "Default") -> bool:
               f"one-time manual command)")
 
     try:
-        data = json.loads(prefs.read_text())
-        # `restore_on_startup` is deliberately NOT written: DESIGN.md §5 records
-        # it as ignored, and writing into a preference the browser tracks buys
-        # nothing while enlarging the blast radius of this write. The policy
-        # file carries it. What we do write is what the measurement showed
-        # actually decides the outcome.
-        data.setdefault("profile", {})["exit_type"] = "Normal"
-        data["profile"]["exited_cleanly"] = True
-        # Mark the current milestone as seen. Re-read every time: the browser
-        # updates itself, and a stale value brings the promo tab back.
-        major = browser_major_version(spec["binary"])
-        if major is not None:
-            data.setdefault("browser", {})["last_whats_new_version"] = major
+        with pinned_dir(folder) as held:
+            prefs = held / "Preferences"
+            if prefs.is_symlink():
+                return False
+            data = json.loads(prefs.read_text())
+            # `restore_on_startup` is deliberately NOT written: DESIGN.md §5 records
+            # it as ignored, and writing into a preference the browser tracks buys
+            # nothing while enlarging the blast radius of this write. The policy
+            # file carries it. What we do write is what the measurement showed
+            # actually decides the outcome.
+            data.setdefault("profile", {})["exit_type"] = "Normal"
+            data["profile"]["exited_cleanly"] = True
+            # Mark the current milestone as seen. Re-read every time: the browser
+            # updates itself, and a stale value brings the promo tab back.
+            major = browser_major_version(spec["binary"])
+            if major is not None:
+                data.setdefault("browser", {})["last_whats_new_version"] = major
 
-        # Atomic: same directory, then replace. A crash mid-write used to leave
-        # a truncated Preferences behind, and this code runs at login on a
-        # machine whose GPU lockups are why the snapshot interval is short.
-        fd, tmp = tempfile.mkstemp(dir=str(prefs.parent), prefix=".omasession-")
-        try:
-            with os.fdopen(fd, "w") as fh:
-                json.dump(data, fh)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp, prefs)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
-        return True
+            # Atomic: same directory, then replace. A crash mid-write used to leave
+            # a truncated Preferences behind, and this code runs at login on a
+            # machine whose GPU lockups are why the snapshot interval is short.
+            fd, tmp = tempfile.mkstemp(dir=str(prefs.parent), prefix=".omasession-")
+            try:
+                with os.fdopen(fd, "w") as fh:
+                    json.dump(data, fh)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp, prefs)
+            except BaseException:
+                Path(tmp).unlink(missing_ok=True)
+                raise
+            return True
     except (OSError, json.JSONDecodeError) as exc:
         print(f"  ! could not arm {app} profile: {exc}")
         return False
@@ -1037,13 +1061,21 @@ def repair_browser_session(app: str, want: int,
             print(f"  {label}: left as is: the browser is running")
             continue
         room = want - sum(n for p, n in counts.items() if p != profile)
+        folder = root / profile
+        if folder.is_symlink() or (folder / "Sessions").is_symlink():
+            print(f"  {label}: left as is: the folder goes through a link")
+            continue
+        if not (folder / "Sessions").is_dir():
+            print(f"  {label}: no session file")
+            continue
         # Anything at all goes to the log: a bug here must not cost the user
         # the rest of the restore.
         try:
-            note = repair_sessions(root / profile / "Sessions",
-                                   backups if profile == "Default" else backups / profile,
-                                   room)
-            counts[profile] = session_window_count(root / profile / "Sessions")
+            with pinned_dir(folder) as held, pinned_dir(held / "Sessions") as sessions:
+                note = repair_sessions(sessions,
+                                       backups if profile == "Default" else backups / profile,
+                                       room)
+                counts[profile] = session_window_count(sessions)
         except Exception as exc:
             note = f"left as is: {type(exc).__name__}: {exc}"
         print(f"  {label}: {note}")

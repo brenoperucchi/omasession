@@ -113,6 +113,8 @@ class RepairBrowserSession(unittest.TestCase):
         self.env = patch.dict(os.environ, {"XDG_STATE_HOME": str(root / "state")})
         self.env.start()
         self.sessions = profile / "Sessions"
+        self.sessions.mkdir()
+        (root / "chrome" / "Profile 1" / "Sessions").mkdir(parents=True)
         self.backups = root / "state" / "omasession" / "browser-sessions" / "google-chrome"
 
     def tearDown(self) -> None:
@@ -122,8 +124,14 @@ class RepairBrowserSession(unittest.TestCase):
 
     def run_repair(self, app: str = "google-chrome", running: bool = False):
         out = io.StringIO()
+        self.repaired = []
+
+        def fake(sessions, backups, room):
+            self.repaired.append((Path(os.path.realpath(sessions)), backups, room))
+            return "ok"
+
         with patch.object(replay, "profile_in_use", return_value=running), \
-             patch.object(replay, "repair_sessions", return_value="ok") as repair, \
+             patch.object(replay, "repair_sessions", side_effect=fake) as repair, \
              contextlib.redirect_stdout(out):
             replay.repair_browser_session(app, 4)
         return repair, out.getvalue()
@@ -131,46 +139,53 @@ class RepairBrowserSession(unittest.TestCase):
     def test_repairs_the_profile_sessions_into_the_state_backups(self) -> None:
         repair, out = self.run_repair()
 
-        repair.assert_called_once_with(self.sessions, self.backups, 4)
+        self.assertEqual(self.repaired, [(self.sessions.resolve(), self.backups, 4)])
         self.assertIn("google-chrome session: ok", out)
 
     def test_every_profile_is_repaired_within_the_saved_window_count(self) -> None:
         # Profile 1 already has 1 window open in its session; the save had 4 in
         # all, so Default may only grow to 3, and Profile 1 to what Default left.
         counts = {"Default": 1, "Profile 1": 1}
-        root = self.sessions.parent.parent
+
+        def name(sessions):
+            return Path(os.path.realpath(sessions)).parent.name
 
         def count(sessions):
-            return counts[sessions.parent.name]
+            # The first count reads by path, the later one the held directory.
+            return counts[name(sessions)]
 
-        def repair(sessions, _backups, room):
-            counts[sessions.parent.name] = min(room, 3)
+        seen = []
+
+        def repair(sessions, backups, room):
+            seen.append((name(sessions), backups, room))
+            counts[name(sessions)] = min(room, 3)
             return "ok"
 
         out = io.StringIO()
         with patch.object(replay, "profile_in_use", return_value=False), \
              patch.object(replay, "session_window_count", side_effect=count), \
-             patch.object(replay, "repair_sessions", side_effect=repair) as repair_mock, \
+             patch.object(replay, "repair_sessions", side_effect=repair), \
              contextlib.redirect_stdout(out):
             replay.repair_browser_session("google-chrome", 4, ["Default", "Profile 1"])
 
-        self.assertEqual([c.args for c in repair_mock.call_args_list], [
-            (root / "Default" / "Sessions", self.backups, 3),
-            (root / "Profile 1" / "Sessions", self.backups / "Profile 1", 1),
+        self.assertEqual(seen, [
+            ("Default", self.backups, 3),
+            ("Profile 1", self.backups / "Profile 1", 1),
         ])
         self.assertIn("google-chrome Default session: ok", out.getvalue())
         self.assertIn("google-chrome Profile 1 session: ok", out.getvalue())
 
     def test_a_running_profile_does_not_stop_the_others(self) -> None:
         out = io.StringIO()
+        repaired = []
         with patch.object(replay, "profile_in_use",
                           side_effect=lambda prefs, _comm: prefs.parent.name == "Default"), \
-             patch.object(replay, "repair_sessions", return_value="ok") as repair, \
+             patch.object(replay, "repair_sessions",
+                          side_effect=lambda s, *_: repaired.append(os.path.realpath(s)) or "ok"), \
              contextlib.redirect_stdout(out):
             replay.repair_browser_session("google-chrome", 4, ["Default", "Profile 1"])
 
-        self.assertEqual(repair.call_count, 1)
-        self.assertEqual(repair.call_args.args[0].parent.name, "Profile 1")
+        self.assertEqual([Path(p).parent.name for p in repaired], ["Profile 1"])
         self.assertIn("Default session: left as is: the browser is running", out.getvalue())
 
     def test_unmeasured_browsers_are_not_touched(self) -> None:

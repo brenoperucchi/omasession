@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -95,6 +96,61 @@ class ProfileCases(unittest.TestCase):
                 self.assertTrue(replay.arm_browser_profile("brave-browser", "Profile 3"))
             self.assertEqual(json.loads(prefs.read_text())["profile"]["exit_type"], "Normal")
 
+
+    def linked_profile(self, tmp: str, link: str) -> tuple[Path, Path]:
+        """A browser dir where one part of "Profile 1" links into another profile."""
+        root = Path(tmp) / "Helium"
+        other = root / "Profile 2"
+        (other / "Sessions").mkdir(parents=True)
+        (other / "Preferences").write_text(json.dumps({"profile": {"exit_type": "Crashed"}}))
+        chosen = root / "Profile 1"
+        if not link:
+            chosen.symlink_to(other)
+        else:
+            chosen.mkdir()
+            (chosen / "Sessions").mkdir()
+            (chosen / "Preferences").write_text("{}")
+            if link == "Sessions":
+                (chosen / link).rmdir()
+            else:
+                (chosen / link).unlink()
+            (chosen / link).symlink_to(other / link)
+        return root, other
+
+    def test_a_linked_profile_or_preferences_is_never_armed(self) -> None:
+        for link in ("", "Preferences"):
+            with self.subTest(link=link), tempfile.TemporaryDirectory() as tmp:
+                root, other = self.linked_profile(tmp, link)
+                before = (other / "Preferences").read_text()
+                with patch.object(replay, "profile_root", return_value=root), \
+                        patch.object(replay, "profile_in_use", return_value=False), \
+                        patch.object(replay, "browser_major_version", return_value=None):
+                    self.assertFalse(replay.arm_browser_profile("helium", "Profile 1"))
+                self.assertEqual((other / "Preferences").read_text(), before)
+
+    def test_repair_never_reaches_sessions_through_a_link(self) -> None:
+        for link in ("", "Sessions"):
+            with self.subTest(link=link), tempfile.TemporaryDirectory() as tmp:
+                root, _other = self.linked_profile(tmp, link)
+                with patch.object(replay, "profile_root", return_value=root), \
+                        patch.object(replay, "profile_in_use", return_value=False), \
+                        patch.object(replay, "repair_sessions") as repair, \
+                        patch.dict(os.environ, {"XDG_STATE_HOME": tmp}):
+                    replay.repair_browser_session("helium", 2, ["Profile 1"])
+                repair.assert_not_called()
+
+    def test_repair_still_runs_under_a_linked_browser_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            real = Path(tmp) / "disk"
+            (real / "Default" / "Sessions").mkdir(parents=True)
+            root = Path(tmp) / "Helium"
+            root.symlink_to(real, target_is_directory=True)
+            with patch.object(replay, "profile_root", return_value=root), \
+                    patch.object(replay, "profile_in_use", return_value=False), \
+                    patch.object(replay, "repair_sessions", return_value="ok") as repair, \
+                    patch.dict(os.environ, {"XDG_STATE_HOME": tmp}):
+                replay.repair_browser_session("helium", 2, ["Default"])
+            repair.assert_called_once()
 
     def test_a_profile_name_that_is_a_path_is_never_armed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

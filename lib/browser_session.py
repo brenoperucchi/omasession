@@ -235,6 +235,8 @@ def repair_sessions(sessions: Path, backups: Path, max_windows: int) -> str:
     if not files:
         return "no session file"
     path = files[-1][1]
+    if path.is_symlink():
+        return f"left as is: {path.name} is a link"
     if path.stat().st_size > MAX_SESSION_BYTES:
         return f"left as is: {path.name} is larger than expected"
     data = path.read_bytes()
@@ -252,7 +254,7 @@ def repair_sessions(sessions: Path, backups: Path, max_windows: int) -> str:
     # 2026-10-21); later stages of kEncryptSessionStorage prefer the
     # encrypted copy, which this cannot repair. Said in the log so empty
     # windows below it explain themselves.
-    encrypted = sessions.parent / "Sessions_Encrypted"
+    encrypted = sessions / ".." / "Sessions_Encrypted"
     if encrypted.is_dir() and any(encrypted.glob("Session_*")):
         note += "; an encrypted copy exists too and was not changed"
     return note

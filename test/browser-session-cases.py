@@ -16,6 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import browser_session as S  # noqa: E402
+import replay  # noqa: E402
 
 SET_TAB_WINDOW, NAVIGATION, BOUNDS, TAB_CLOSED, WINDOW_CLOSED = 0, 6, 14, 16, 17
 
@@ -262,6 +263,32 @@ class RepairProfile(unittest.TestCase):
             S.repair_sessions(self.sessions, self.backups, 4)
 
         self.assertEqual((self.sessions / "Session_200").read_bytes(), broken)
+
+    def test_a_linked_session_file_is_left_alone(self) -> None:
+        broken = session(*four_windows(), *close_all_tail())
+        outside = self.sessions.parent / "elsewhere"
+        outside.write_bytes(broken)
+        (self.sessions / "Session_200").symlink_to(outside)
+
+        note = S.repair_sessions(self.sessions, self.backups, 4)
+
+        self.assertIn("is a link", note)
+        self.assertTrue((self.sessions / "Session_200").is_symlink())
+        self.assertEqual(outside.read_bytes(), broken)
+
+    def test_a_held_open_directory_is_repaired_like_a_path(self) -> None:
+        (self.sessions / "Session_200").write_bytes(
+            session(*four_windows(), *close_all_tail()))
+        encrypted = self.sessions.parent / "Sessions_Encrypted"
+        encrypted.mkdir()
+        (encrypted / "Session_201").write_bytes(b"sealed")
+
+        with replay.pinned_dir(self.sessions) as held:
+            note = S.repair_sessions(held, self.backups, 4)
+
+        self.assertIn("1 -> 4", note)
+        self.assertIn("encrypted copy exists", note)
+        self.assertEqual(S.session_window_count(self.sessions), 4)
 
     def test_non_ascii_digits_in_the_name_are_not_a_session(self) -> None:
         (self.sessions / "Session_²").write_bytes(session(*four_windows()))
