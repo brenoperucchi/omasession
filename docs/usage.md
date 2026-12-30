@@ -60,6 +60,7 @@ Change settings in the panel where available, or use `"$OMASESSION" config set <
 | `appRestoreGhostty` | `true` | Legacy. Only read when `restoreExcludedApps` is not set; `false` excludes Ghostty. |
 | `terminalPrograms` | `"nvim,btop"` | Restart these foreground terminal programs when possible. |
 | `restoreOrder` | `auto` | Restore windows in slot order when the layout exposes it. Use `true` or `false` to force the setting. |
+| `ghosttyAutoFolders` | `true` | Match directories to Ghostty windows that share a process on every save, only while no tab or split is open in that process, and without moving focus. Off by default. [How it works](restore-details.md#terminals) |
 | `windowTimeoutSec` | `30` | Give each app launch more time to map a window. The default is 15 seconds, with a range of 5 to 120. |
 
 Browser window and tab recovery currently uses native browser restore regardless of the `browserRestore` value.

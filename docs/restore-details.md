@@ -19,6 +19,16 @@ OMASESSION_GHOSTTY_SURFACES=all "$OMASESSION" save ghostty-work
 
 That lookup can activate a tab or split and temporarily move focus. It runs for the requested save. When a directory is ambiguous, the saved command leaves out the working directory.
 
+To match them on every save, including the timer's, turn on the automatic lookup.
+
+```sh
+"$OMASESSION" config set ghosttyAutoFolders true
+```
+
+It asks Ghostty only while the shared process has exactly as many shells as windows, so that no window has a second tab or split to select. While it asks, about a second in total, it switches Hyprland's `misc:focus_on_activate` off and then back on. The answers are kept until a window or a shell opens or closes. While a tab, a split, or the quick terminal is open in that process, its windows are saved without a directory. If an answer does not fit, all of them are dropped, and after three failed tries OmaSession waits for the set of windows and shells to change.
+
+Some limits remain. When a window's command has exited, a tab elsewhere can make the numbers match, and the lookup may select that tab before it drops the result. If shells trade places between open windows and every temporary tab closes again between two saves, the old places are kept. If the lookup is killed outright, `misc:focus_on_activate` stays off until Hyprland reloads its config. `OMASESSION_GHOSTTY_SURFACES=all` on a manual save still runs the full lookup.
+
 A Foot or Kitty window running a tmux client can reattach to its saved tmux session. In a supported single-pane session with an available transcript, OmaSession can reopen Claude Code in the same conversation. [tmux recovery design](plans/005-tmux-session-recovery.md)
 
 To restart a foreground program in Ghostty, Foot, or Kitty, opt in to it by name.

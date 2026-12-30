@@ -188,6 +188,7 @@ DEFAULT_BROWSER_REPAIR_CHROME=true
 DEFAULT_APP_RESTORE_GHOSTTY=true
 DEFAULT_RESTORE_ORDER=auto
 DEFAULT_WINDOW_TIMEOUT=15
+DEFAULT_GHOSTTY_AUTO_FOLDERS=false
 
 config_get() { # config_get <key> <default> [raw_json]
     # $3, quando dado, poupa uma leitura de config.json que quem chama já fez
@@ -289,12 +290,13 @@ plugin_enabled() {
 
 # ── save ─────────────────────────────────────────────────────────────────────
 cmd_save() {
-    # The timer must never request a Ghostty probe, even if it inherits an
-    # interactive shell's opt-in.
-    local ghostty_surfaces="${OMASESSION_GHOSTTY_SURFACES:-false}"
+    # The timer must never request the manual Ghostty probe, even if it
+    # inherits an interactive shell's opt-in. Only the config can give it a
+    # lookup, the one that leaves tabs and focus alone.
+    local ghostty_surfaces="${OMASESSION_GHOSTTY_SURFACES:-}"
     if [[ "${1:-}" == "--if-enabled" ]]; then
         shift
-        ghostty_surfaces=false
+        ghostty_surfaces=""
         if ! plugin_enabled; then
             say "the plugin is not enabled in omarchy-shell -- nothing to do"
             return 0
@@ -306,6 +308,12 @@ cmd_save() {
     # terminal (e.g. "nvim,btop"); empty by default (lib/capture.py).
     terminal_programs="$(config_get terminalPrograms "")"
     repair_chrome="$(config_get browserRepairChrome "$DEFAULT_BROWSER_REPAIR_CHROME")"
+    if [[ -z "$ghostty_surfaces" ]]; then
+        ghostty_surfaces=false
+        if [[ "$(config_get ghosttyAutoFolders "$DEFAULT_GHOSTTY_AUTO_FOLDERS")" == true ]]; then
+            ghostty_surfaces=auto
+        fi
+    fi
     # Saving never stops for this. With the list unknown, browser repair is
     # switched off for this save, so no profile is touched on a guess.
     if ! excluded="$(excluded_apps)"; then

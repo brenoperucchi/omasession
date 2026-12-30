@@ -229,11 +229,17 @@ if ! clients="$(jq '
 fi
 
 # Presenting a Ghostty surface can switch tabs or move focus. Only an
-# explicitly requested save may do it. The answer belongs to this capture.
+# explicitly requested save may do it ("all"). "auto" (ghosttyAutoFolders)
+# asks only when neither can happen. The answer belongs to this capture.
 unset OMASESSION_GHOSTTY_SURFACE_MAP
-if [[ "${OMASESSION_GHOSTTY_SURFACES:-false}" == "all" ]]; then
+surface_lookup=()
+case "${OMASESSION_GHOSTTY_SURFACES:-false}" in
+    all)  surface_lookup=(map) ;;
+    auto) surface_lookup=(auto "$STATE_DIR") ;;
+esac
+if (( ${#surface_lookup[@]} )); then
     if surface_map="$(timeout --kill-after=5 20 \
-        python3 "${BASH_SOURCE[0]%/*}/ghostty_surfaces.py" map <<<"$clients")"; then
+        python3 "${BASH_SOURCE[0]%/*}/ghostty_surfaces.py" "${surface_lookup[@]}" <<<"$clients")"; then
         export OMASESSION_GHOSTTY_SURFACE_MAP="$surface_map"
     else
         err "could not match Ghostty surfaces -- some window directories may be missing"
