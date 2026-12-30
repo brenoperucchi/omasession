@@ -309,6 +309,17 @@ class AutoCases(unittest.TestCase):
         self.present.side_effect = switch
         self.assertEqual(self.save(self.THREE), {})
 
+    def test_a_window_rule_that_takes_focus_ends_the_lookup(self):
+        def focus(name, sid):
+            answered = self.answer(name, sid)
+            self.active = self.shells[sid]
+            return answered
+
+        self.active = "0xeee"
+        self.present.side_effect = focus
+        self.assertEqual(self.save(self.THREE), {})
+        self.assertEqual(self.asked, ["0xa1"])
+
     def test_failed_lookups_stop_until_the_desktop_changes(self):
         self.present.side_effect = None
         self.present.return_value = False
@@ -335,13 +346,35 @@ class AutoCases(unittest.TestCase):
             return self.set_option(value)
 
         self.present.side_effect = interrupted
-        handler = signal.signal(signal.SIGTERM, G._interrupt)
+        handlers = {number: signal.signal(number, G._interrupt)
+                    for number in (signal.SIGTERM, signal.SIGHUP)}
         try:
             with patch.object(G, "set_focus_on_activate", side_effect=set_option), \
                  self.assertRaises(SystemExit):
                 self.save(self.THREE)
         finally:
-            signal.signal(signal.SIGTERM, handler)
+            for number, handler in handlers.items():
+                signal.signal(number, handler)
+        self.assertEqual(self.option_calls, [False, True])
+
+    def test_a_repeated_signal_does_not_skip_the_cleanup(self):
+        real = signal.pthread_sigmask
+
+        def mask(how, signals):
+            if how == signal.SIG_BLOCK:
+                signal.raise_signal(signal.SIGTERM)  # just before it is blocked
+            return real(how, signals)
+
+        self.present.side_effect = lambda *_: signal.raise_signal(signal.SIGTERM)
+        handlers = {number: signal.signal(number, G._interrupt)
+                    for number in (signal.SIGTERM, signal.SIGHUP)}
+        try:
+            with patch.object(G.signal, "pthread_sigmask", side_effect=mask), \
+                 self.assertRaises(SystemExit):
+                self.save(self.THREE)
+        finally:
+            for number, handler in handlers.items():
+                signal.signal(number, handler)
         self.assertEqual(self.option_calls, [False, True])
 
     def test_a_damaged_cache_is_asked_about_again(self):

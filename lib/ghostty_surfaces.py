@@ -11,10 +11,12 @@ while keeping its surface ID.
 that. It asks only while the process has exactly as many shells as windows:
 each window then holds one shell, and presenting a window's only shell changes
 nothing inside it. misc:focus_on_activate is off for the questions, so Hyprland
-reports the window as urgent and focus stays put. The answers are cached until
-a window or a shell comes or goes, and then every shell is asked about again,
-because a tab dragged to another window keeps its ID. With tabs or splits open
-the counts differ, and those windows get no directory.
+reports the window as urgent and focus stays put. A window rule can override
+that option, so the lookup stops as soon as the focused window changes. The
+answers are cached. A window that closes with its shell only loses its entry;
+anything new means every shell is asked about again, because a tab dragged to
+another window keeps its ID. With tabs or splits open the counts differ, and
+those windows get no directory.
 """
 
 from __future__ import annotations
@@ -329,7 +331,10 @@ def _ask_quietly(name: str, windows: set[str], surfaces: dict[str, str]) -> dict
     def ask(sid: str) -> set[str] | None:
         if time.monotonic() >= deadline or not events.drain() or not present(name, sid):
             return None
-        return events.activations(ANSWER_TIMEOUT, urgent_only=True)
+        observed = events.activations(ANSWER_TIMEOUT, urgent_only=True)
+        # A focus_on_activate window rule beats the option. Do not go on moving
+        # the focus from window to window.
+        return observed if active_window() == active else None
 
     answers: dict[str, str] = {}
     silent: list[str] = []
@@ -348,9 +353,8 @@ def _ask_quietly(name: str, windows: set[str], surfaces: dict[str, str]) -> dict
             if windows - set(answers) != {active} or ask(silent[0]) != set():
                 return {}
             answers[active] = silent[0]
-        return answers if active_window() == active else {}
+        return answers
     finally:
-        sock.close()
         if original:
             # A second signal must not leave the user's setting switched off.
             held = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGHUP})
@@ -360,6 +364,7 @@ def _ask_quietly(name: str, windows: set[str], surfaces: dict[str, str]) -> dict
                           file=sys.stderr)
             finally:
                 signal.pthread_sigmask(signal.SIG_SETMASK, held)
+        sock.close()
 
 
 def _load(dir_fd: int) -> tuple[dict[str, str], dict]:
@@ -455,6 +460,10 @@ def main(argv: list[str]) -> int:
 
 
 def _interrupt(signum, _frame) -> None:
+    # systemd and `timeout` can both signal this process. A repeat must not
+    # interrupt the cleanup that the first one started.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
     raise SystemExit(128 + signum)
 
 
