@@ -203,6 +203,9 @@ def _write_atomic(path: Path, content: bytes) -> None:
             fh.write(content)
             fh.flush()
             os.fsync(fh.fileno())
+            # Never publish anything but the file written above.
+            if not os.path.samestat(os.fstat(fh.fileno()), os.lstat(tmp)):
+                raise OSError(f"the temporary file for {path.name} was replaced")
         os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)

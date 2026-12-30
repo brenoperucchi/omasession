@@ -296,7 +296,8 @@ class RepairProfile(unittest.TestCase):
         outside = self.sessions.parent / "elsewhere"
         outside.write_bytes(b"other")
         outside.chmod(0o644)
-        real_replace = os.replace
+        session_file = self.sessions / "Session_200"
+        session_file.write_bytes(b"original")
         real_fsync = os.fsync
 
         def swap(fd):
@@ -305,10 +306,11 @@ class RepairProfile(unittest.TestCase):
                 tmp.unlink()
                 tmp.symlink_to(outside)
 
-        with patch.object(S.os, "fsync", side_effect=swap), \
-                patch.object(S.os, "replace", side_effect=real_replace):
-            S._write_atomic(self.sessions / "Session_200", b"new")
+        with patch.object(S.os, "fsync", side_effect=swap), self.assertRaises(OSError):
+            S._write_atomic(session_file, b"new")
 
+        self.assertFalse(session_file.is_symlink())
+        self.assertEqual(session_file.read_bytes(), b"original")
         self.assertEqual(outside.stat().st_mode & 0o777, 0o644)
         self.assertEqual(outside.read_bytes(), b"other")
 
