@@ -57,6 +57,12 @@ def swaps(live, target):
     return moves
 
 
+def selector(workspace):
+    """What focuses a workspace. A named one has no id, or a negative one
+    before Hyprland 0.57, which would mean a relative workspace."""
+    return workspace["id"] if workspace.get("id", 0) > 0 else f"name:{workspace['name']}"
+
+
 def restore_scrolling(specs, hypr, encode):
     """Reorder scrolling workspaces. Returns the result and their IDs."""
     result = LayoutResult()
@@ -77,7 +83,7 @@ def restore_scrolling(specs, hypr, encode):
             return result, handled
         axis, sign = DIRECTIONS[option("scrolling:direction")["str"]]
         focused = query("activewindow").get("address")
-        active_ws = query("activeworkspace").get("id")
+        active_ws = query("activeworkspace")
         shown = {m["name"]: m["activeWorkspace"] for m in query("monitors")}
         cursor = query("cursorpos")
     except IPC_ERRORS as exc:
@@ -120,14 +126,12 @@ def restore_scrolling(specs, hypr, encode):
         cleanup = []
         # Focusing a window of a hidden workspace shows it on its monitor.
         visible = shown.get(on_monitor[ws], {})
-        if visible.get("id") is not None and str(visible["id"]) != ws:
-            # A named workspace has a negative id, which would mean a relative one.
-            back = visible["id"] if visible["id"] > 0 else f"name:{visible['name']}"
-            cleanup.append(f'hl.dsp.focus({{workspace={encode(back)}}})')
+        if visible and str(visible.get("id")) != ws:
+            cleanup.append(f'hl.dsp.focus({{workspace={encode(selector(visible))}}})')
         if focused:
             cleanup.append(f'hl.dsp.focus({{window={encode("address:" + focused)}}})')
-        elif active_ws is not None:
-            cleanup.append(f'hl.dsp.focus({{workspace={encode(active_ws)}}})')
+        elif active_ws:
+            cleanup.append(f'hl.dsp.focus({{workspace={encode(selector(active_ws))}}})')
         cleanup.append(f'hl.dsp.cursor.move({{x={encode(cursor["x"])},y={encode(cursor["y"])}}})')
         try:
             # A workspace rule can set its own direction, and hyprctl does not

@@ -142,7 +142,7 @@ class RestoreCases(unittest.TestCase):
         self.restore({"0xa": 3, "0xb": 2, "0xc": 1})
         self.assertEqual(set(self.shown), {"6"})
         self.shown, self.tape = [], ["0xa", "0xb", "0xc"]
-        self.other = {"id": -1337, "name": "mail"}
+        self.other = {"name": "mail"}
         self.restore({"0xa": 3, "0xb": 2, "0xc": 1})
         self.assertEqual(set(self.shown), {"name:mail"})
 
