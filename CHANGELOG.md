@@ -4,6 +4,10 @@ User-visible changes to OmaSession are recorded here. Marketplace verification
 is a separate process tied to the exact repository commit in its verification
 request.
 
+## 0.6.11 (2026-12-30)
+
+- Restore checks more carefully that a browser is closed before it rewrites the profile. It used to look for the profile's path in the running browser's command line, so a browser started on the same profile through a link or another spelling of the path was missed. It now compares the folders themselves, and skips the repair when it cannot tell whether the profile is in use. In that case some windows may not come back. A browser running on a separate data directory still does not block the repair. Thanks to HANCORE-linux for the report in the marketplace review.
+
 ## 0.6.10 (2026-12-30)
 
 - Restore no longer rewrites browser state through a link. If a profile folder, its `Preferences`, its `Sessions` folder or the newest session file is a symbolic link, it is left as it is and the restore log says so, because the link could point into another profile. Tabs and windows of a linked profile may not come back. A browser data directory that is itself a link still works. Thanks to HANCORE-linux for the report in the marketplace review.

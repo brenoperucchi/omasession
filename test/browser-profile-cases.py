@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -232,6 +235,125 @@ class ProfileCases(unittest.TestCase):
                 for name in ("..", ".", "", "/etc", "a/b"):
                     self.assertFalse(replay.arm_browser_profile("brave-browser", name), name)
             self.assertEqual(outside.read_text(), "{}")
+
+
+class ProfileInUseCases(unittest.TestCase):
+    """profile_in_use against real processes, under a name no browser has."""
+
+    COMM = f"omas-{os.getpid()}"  # so two runs never see each other
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.root = self.tmp / "Helium"
+        self.make_profile(self.root)
+        self.prefs = self.root / "Default" / "Preferences"
+        self.binary = self.tmp / self.COMM
+        shutil.copy(shutil.which("bash"), self.binary)
+
+    def make_profile(self, root: Path) -> None:
+        (root / "Default" / "Sessions").mkdir(parents=True)
+        (root / "Default" / "Preferences").write_text("{}")
+
+    def start(self, *flags: str, title: str = "") -> None:
+        proc = subprocess.Popen([title or str(self.binary), "-c", "read _", *flags],
+                                executable=self.binary, cwd=self.tmp, stdin=subprocess.PIPE)
+        self.addCleanup(proc.communicate)
+        # Popen returns a moment before the kernel publishes the new name.
+        entry = Path(f"/proc/{proc.pid}")
+        deadline = time.monotonic() + 5
+        while (entry.joinpath("comm").read_text().strip() != self.COMM
+               or not entry.joinpath("cmdline").read_bytes()):
+            self.assertLess(time.monotonic(), deadline, "the stand-in did not start")
+            time.sleep(0.001)
+
+    def in_use(self) -> bool:
+        return replay.profile_in_use(self.prefs, self.COMM)
+
+    def test_no_browser_means_free(self) -> None:
+        self.assertFalse(self.in_use())
+
+    def test_the_same_path_is_in_use(self) -> None:
+        self.start(f"--user-data-dir={self.root}")
+        self.assertTrue(self.in_use())
+
+    def test_a_linked_path_to_the_browser_directory_is_in_use(self) -> None:
+        (self.tmp / "alias").symlink_to(self.root)
+        self.start(f"--user-data-dir={self.tmp / 'alias'}")
+        self.assertTrue(self.in_use())
+
+    def test_a_path_with_dots_is_in_use(self) -> None:
+        self.start(f"--user-data-dir={self.tmp}/Helium/../Helium/")
+        self.assertTrue(self.in_use())
+
+    def test_another_directory_that_links_to_the_profile_is_in_use(self) -> None:
+        for part in ("", "Preferences", "Sessions"):
+            with self.subTest(part=part):
+                other = self.tmp / f"other{part}"
+                self.make_profile(other)
+                link = other / "Default" / part
+                if part == "Preferences":
+                    link.unlink()
+                else:
+                    shutil.rmtree(link)
+                link.symlink_to(self.root / "Default" / part)
+                args = [b"helium", b"--user-data-dir=" + os.fsencode(other)]
+                self.assertTrue(replay.browser_shares_profile(
+                    args, replay.profile_ids(self.root / "Default")))
+
+    def test_a_separate_directory_is_not_in_use(self) -> None:
+        # Its name starts with ours, which the old text match took for ours.
+        other = self.tmp / "Helium-beta"
+        self.make_profile(other)
+        self.start(f"--user-data-dir={other}")
+        self.start(title=f"/opt/helium/helium --type=renderer --user-data-dir={other}")
+        self.assertFalse(self.in_use())
+
+    def test_an_unknown_data_directory_counts_as_in_use(self) -> None:
+        other = self.tmp / "Other"
+        self.make_profile(other)
+        ours = replay.profile_ids(self.root / "Default")
+        for flags in ([], ["--user-data-dir"], ["--user-data-dir="], ["--user-data-dir=Other"],
+                      ["--", f"--user-data-dir={other}"],
+                      [f"--user-data-dir={other}", f"--user-data-dir={self.root}"]):
+            with self.subTest(flags=flags):
+                self.assertTrue(replay.browser_shares_profile(
+                    [b"helium", *map(os.fsencode, flags)], ours))
+
+    def test_a_directory_that_cannot_be_read_counts_as_in_use(self) -> None:
+        self.start(f"--user-data-dir={self.tmp / 'gone'}")
+        self.assertTrue(self.in_use())
+
+    def test_a_process_that_cannot_be_read_counts_as_in_use(self) -> None:
+        self.start(f"--user-data-dir={self.tmp / 'gone'}")
+        with patch.object(replay.Path, "read_bytes", side_effect=PermissionError):
+            self.assertTrue(self.in_use())
+
+    def test_nothing_is_rewritten_while_a_linked_path_is_open(self) -> None:
+        (self.tmp / "alias").symlink_to(self.root)
+        self.start(f"--user-data-dir={self.tmp / 'alias'}")
+        spec = {**replay.BROWSERS["helium"], "comm": self.COMM}
+        with patch.object(replay, "profile_root", return_value=self.root), \
+                patch.dict(replay.BROWSERS, {"helium": spec}), \
+                patch.object(replay, "browser_major_version", return_value=None), \
+                patch.object(replay, "repair_sessions") as repair, \
+                patch.dict(os.environ, {"XDG_STATE_HOME": str(self.tmp)}):
+            self.assertFalse(replay.arm_browser_profile("helium"))
+            replay.repair_browser_session("helium", 2)
+        repair.assert_not_called()
+        self.assertEqual(self.prefs.read_text(), "{}")
+
+    def test_the_version_is_asked_before_the_check(self) -> None:
+        order = []
+        with patch.object(replay, "profile_root", return_value=self.root), \
+                patch.object(replay, "browser_major_version",
+                             side_effect=lambda _b: order.append("version")), \
+                patch.object(replay, "profile_in_use",
+                             side_effect=lambda *_: order.append("check") or False):
+            self.assertTrue(replay.arm_browser_profile("helium"))
+        self.assertEqual(order, ["version", "check"])
+
 
 class ColdLaunchCases(unittest.TestCase):
     """How restore_browser launches a stopped browser, one profile or several."""

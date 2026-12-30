@@ -901,32 +901,76 @@ def browser_major_version(binary: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def profile_ids(folder: Path) -> set[tuple[int, int]]:
+    """Device and inode of a profile and of the parts the restore rewrites."""
+    ids = set()
+    for path in (folder, folder / "Preferences", folder / "Sessions"):
+        try:
+            info = path.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        ids.add((info.st_dev, info.st_ino))
+    return ids
+
+
+def browser_shares_profile(args: list[bytes], ours: set[tuple[int, int]]) -> bool:
+    """Does the browser started with `args` hold the profile `ours` names?
+
+    Compared by device and inode, never as text: a link, a bind mount or `..`
+    gives the same folder another spelling. Anything that leaves its data
+    directory unknown counts as yes. OSError when it cannot be examined.
+    """
+    if b"--" in args:
+        args = args[:args.index(b"--")]
+    named = [value for flag, eq, value in (arg.partition(b"=") for arg in args[1:])
+             if eq and flag in (b"--user-data-dir", b"-user-data-dir")]
+    # No flag: its default directory. A relative path: its directory at launch
+    # is not known any more.
+    if len(named) != 1 or not named[0].startswith(b"/"):
+        return True
+    return any(profile_ids(entry) & ours for entry in Path(os.fsdecode(named[0])).iterdir())
+
+
 def profile_in_use(prefs: Path, comm_name: str) -> bool:
     """Is a browser running against the profile we are about to rewrite?
 
     A live Chromium holds its preferences in memory and writes them out on exit,
     so editing the file underneath it is either lost or interleaved -- and the
-    file we would be clobbering is the one every restore depends on.
+    file we would be clobbering is the one every restore depends on. When that
+    cannot be told, the answer is yes: a skipped repair costs some windows, a
+    wrong one costs the profile.
 
     Matched on /proc/<pid>/comm, never on the command line. The first version of
     this matched the string anywhere in argv and reported "chromium is running"
     against a stopped browser, because the argv it matched was its own: the
     exact shape of the `pkill -f` mistake this project documents in plan 001.
     """
-    root = str(prefs.parent.parent)
+    try:
+        ours = profile_ids(prefs.parent)
+    except OSError:
+        return True
+    if not ours:
+        return True
     me = os.getpid()
     for proc in Path("/proc").glob("[0-9]*"):
         try:
-            pid = int(proc.name)
-            if pid == me or proc.stat().st_uid != os.getuid():
+            if int(proc.name) == me or proc.stat().st_uid != os.getuid():
                 continue
             if proc.joinpath("comm").read_text().strip() != comm_name:
                 continue
-            argv = proc.joinpath("cmdline").read_bytes().decode("utf-8", "replace")
-        except (OSError, ValueError):
+            args = proc.joinpath("cmdline").read_bytes().split(b"\0")
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # it ended while we looked
+        except OSError:
+            return True
+        # A renderer or helper: the browser process it belongs to is listed
+        # too. Chromium rewrites these titles with spaces in place of the NULs.
+        if b" --type=" in args[0] or any(arg.startswith(b"--type=") for arg in args[1:]):
             continue
-        # A browser on another profile is none of our business.
-        if "--user-data-dir" not in argv or root in argv:
+        try:
+            if browser_shares_profile(args, ours):
+                return True
+        except OSError:
             return True
     return False
 
@@ -981,9 +1025,14 @@ def arm_browser_profile(app: str, profile: str = "Default") -> bool:
     if not prefs.is_file():
         return False
 
+    # Asked before the check, not after: it runs the browser and can take
+    # seconds, and nothing slow may sit between the check and the write.
+    # Re-read every time: the browser updates itself, and a stale value brings
+    # the promo tab back.
+    major = browser_major_version(spec["binary"])
     if profile_in_use(prefs, spec.get("comm", spec["binary"])):
-        print(f"  ! {app} is running; not touching its Preferences. "
-              f"Close it first or its tabs will not come back.")
+        print(f"  ! {app} is running, or that could not be ruled out; not touching "
+              f"its Preferences. Close it first or its tabs will not come back.")
         return False
 
     policy = Path(spec["policy_dir"]) / "omasession-no-promo.json"
@@ -1009,9 +1058,7 @@ def arm_browser_profile(app: str, profile: str = "Default") -> bool:
             # actually decides the outcome.
             data.setdefault("profile", {})["exit_type"] = "Normal"
             data["profile"]["exited_cleanly"] = True
-            # Mark the current milestone as seen. Re-read every time: the browser
-            # updates itself, and a stale value brings the promo tab back.
-            major = browser_major_version(spec["binary"])
+            # Mark the current milestone as seen.
             if major is not None:
                 data.setdefault("browser", {})["last_whats_new_version"] = major
 
@@ -1054,7 +1101,7 @@ def repair_browser_session(app: str, want: int,
         # arm_browser_profile already refused a running browser; checked again
         # here because rewriting a session file under a live browser corrupts it.
         if profile_in_use(root / profile / "Preferences", spec.get("comm", spec["binary"])):
-            print(f"  {label}: left as is: the browser is running")
+            print(f"  {label}: left as is: the browser is running, or that could not be ruled out")
             continue
         room = want - sum(n for p, n in counts.items() if p != profile)
         folder = root / profile
