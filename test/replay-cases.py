@@ -16,6 +16,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 import replay  # noqa: E402
+from tiled_layout import LayoutResult  # noqa: E402
 
 
 class ReplayCases(unittest.TestCase):
@@ -61,6 +62,8 @@ launch_cmd = "foot --app-id=org.omarchy.terminal -- echo menu-command"
         self.release_parked = self.enterContext(patch.object(replay, "release_parked", return_value=False))
         self.restore_tiled = self.enterContext(patch.object(replay, "restore_tiled"))
         self.restore_tiled.return_value.failed = False
+        self.enterContext(patch.object(replay, "restore_scrolling",
+                                       return_value=(LayoutResult(), set())))
         self.enterContext(patch.object(replay, "reserve_existing"))
         self.enterContext(patch.object(replay, "restore_order_enabled", return_value=False))
         self.enterContext(patch.object(replay, "mapped", return_value=[]))

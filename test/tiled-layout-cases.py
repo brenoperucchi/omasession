@@ -414,6 +414,7 @@ class ReplayAssociation(unittest.TestCase):
                  patch.object(P, "load_pair", return_value=(specs, [], path)), \
                  patch.object(P, "mapped", return_value=[]), \
                  patch.object(P, "restore", return_value=True) as restore, \
+                 patch.object(P, "restore_scrolling", return_value=(T.LayoutResult(), set())), \
                  patch.object(P, "restore_tiled", return_value=T.LayoutResult(skipped=1)) as layout:
                 self.assertEqual(P.main(), 0)
                 self.assertEqual(restore.call_count, 1)
