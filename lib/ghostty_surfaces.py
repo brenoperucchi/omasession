@@ -1,13 +1,27 @@
 #!/usr/bin/env python3
-"""Map Ghostty surfaces for an explicitly requested save.
+"""Map Ghostty surfaces to their windows for one save.
 
 Presenting a surface can change the selected tab or split, or move focus.
-Only manual probes call Ghostty. The map stays with that save because a tab
-can move between existing windows while keeping its surface ID.
+
+"map" is the lookup of an explicitly requested save and may do all of that.
+Its map stays with that save because a tab can move between existing windows
+while keeping its surface ID.
+
+"auto" serves every save once ghosttyAutoFolders is on, so it must do none of
+that. It asks only while the process has exactly as many shells as windows:
+each window then holds one shell, and presenting a window's only shell changes
+nothing inside it. misc:focus_on_activate is off for the questions, so Hyprland
+reports the window as urgent and focus stays put. A window rule can override
+that option, so the lookup stops as soon as the focused window changes. The
+answers are cached. A window that closes with its shell only loses its entry;
+anything new means every shell is asked about again, because a tab dragged to
+another window keeps its ID. With tabs or splits open the counts differ, and
+those windows get no directory.
 """
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -18,6 +32,8 @@ import sys
 import time
 from collections import deque
 from pathlib import Path
+
+import safe_fs
 
 
 GHOSTTY_CLASSES = ("com.mitchellh.ghostty", "ghostty")
@@ -31,6 +47,12 @@ MAX_CLIENT_BYTES = 4 * 1024 * 1024
 COMMAND_TIMEOUT = 1.5
 ANSWER_TIMEOUT = 0.5
 PROBE_TIMEOUT = 10.0
+CACHE_NAME = "ghostty-surfaces.json"
+# Ghostty starts a shell a moment before Hyprland lists its window. A shell
+# counted in between would look like a tab.
+SETTLE = 2.0
+# A window rule can defeat the lookup every time. Stop until something changes.
+MAX_TRIES = 3
 
 
 def window_address(value: object) -> str | None:
@@ -83,9 +105,9 @@ def surface_of(pid: int | str) -> str | None:
     return None
 
 
-def live_surfaces(pid: int) -> set[str]:
-    """Find the first descendant carrying each surface ID."""
-    found: set[str] = set()
+def live_surfaces(pid: int) -> dict[str, str]:
+    """Each surface ID with the first descendant carrying it."""
+    found: dict[str, str] = {}
     queue = deque([(pid, 0)])
     seen: set[str] = {str(pid)}
     while queue:
@@ -94,10 +116,21 @@ def live_surfaces(pid: int) -> set[str]:
             seen.add(kid)
             sid = surface_of(kid)
             if sid:
-                found.add(sid)
+                found.setdefault(sid, kid)
             elif depth < 3:
                 queue.append((kid, depth + 1))
     return found
+
+
+def shell_age(pid: int | str) -> float | None:
+    """Seconds since a process started, or None when /proc cannot say."""
+    try:
+        # Field 22, counted after the command name, which may hold spaces.
+        start = int(Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[19])
+        uptime = float(Path("/proc/uptime").read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+    return uptime - start / os.sysconf("SC_CLK_TCK")
 
 
 def _command(*args: str) -> str | None:
@@ -146,6 +179,21 @@ def focus_window(address: str) -> bool:
     return active_window() == address
 
 
+def focus_on_activate() -> bool | None:
+    try:
+        option = json.loads(_command("hyprctl", "getoption", "misc:focus_on_activate", "-j") or "")
+    except ValueError:
+        return None
+    value = option.get("bool", option.get("int")) if isinstance(option, dict) else None
+    return None if value is None else bool(value)
+
+
+def set_focus_on_activate(value: bool) -> bool:
+    _command("hyprctl", "repl",
+             f"hl.config({{misc={{focus_on_activate={str(value).lower()}}}}})")
+    return focus_on_activate() is value
+
+
 def event_socket() -> socket.socket | None:
     runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
     signature = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
@@ -179,7 +227,9 @@ class Events:
             pass
         return False
 
-    def activations(self, timeout: float, ignore_focus: str | None = None) -> set[str]:
+    def activations(self, timeout: float, ignore_focus: str | None = None,
+                    urgent_only: bool = False) -> set[str]:
+        kinds = {"urgent"} if urgent_only else {"activewindowv2", "urgent"}
         deadline = time.monotonic() + timeout
         addresses: set[str] = set()
         buffer = b""
@@ -198,27 +248,35 @@ class Events:
                 return set()
             for line in lines:
                 kind, _, value = line.decode(errors="replace").partition(">>")
-                if kind not in {"activewindowv2", "urgent"}:
+                if kind not in kinds:
                     continue
                 address = window_address(value.strip())
                 if address and (kind == "urgent" or address != ignore_focus):
                     addresses.add(address)
-            if len(addresses) > 1:
+            if len(addresses) > 1 or (addresses and urgent_only):
                 break
         return addresses
 
 
-def map_surfaces(clients: list[dict]) -> dict[str, list[str]]:
-    """Observe the windows for which Ghostty's probe produces an IPC event."""
+def shared_process(clients: list[dict]) -> tuple[str, set[str], dict[str, str]] | None:
+    """The bus name, windows, and shells of the Ghostty that answers on D-Bus."""
     ghostty = [client for client in clients if isinstance(client, dict)
                and client.get("mapped") and client.get("class") in GHOSTTY_CLASSES]
     if not ghostty or not (owner := bus_owner()):
-        return {}
+        return None
     name, pid = owner
     windows = {address for client in ghostty if str(client.get("pid")) == str(pid)
                and (address := window_address(client.get("address")))}
-    if not windows or not (surfaces := live_surfaces(pid)) or not (sock := event_socket()):
+    if not windows or not (surfaces := live_surfaces(pid)):
+        return None
+    return name, windows, surfaces
+
+
+def map_surfaces(clients: list[dict]) -> dict[str, list[str]]:
+    """Observe the windows for which Ghostty's probe produces an IPC event."""
+    if not (shared := shared_process(clients)) or not (sock := event_socket()):
         return {}
+    name, windows, surfaces = shared
 
     previous = active_window()
     events = Events(sock)
@@ -256,9 +314,133 @@ def map_surfaces(clients: list[dict]) -> dict[str, list[str]]:
     return mapping
 
 
+def _ask_quietly(name: str, windows: set[str], surfaces: dict[str, str]) -> dict[str, str]:
+    """{window: surface} for one shell per window, or {} unless every answer fits.
+
+    The focused window is never marked urgent, so its shell stays silent. One
+    silent shell is accepted, for the focused window, when it stays silent a
+    second time.
+    """
+    if not (sock := event_socket()):
+        return {}
+    events = Events(sock)
+    deadline = time.monotonic() + PROBE_TIMEOUT
+    active = active_window()
+    original = focus_on_activate()
+
+    def ask(sid: str) -> set[str] | None:
+        if time.monotonic() >= deadline or not events.drain() or not present(name, sid):
+            return None
+        observed = events.activations(ANSWER_TIMEOUT, urgent_only=True)
+        # A focus_on_activate window rule beats the option. Do not go on moving
+        # the focus from window to window.
+        return observed if active_window() == active else None
+
+    answers: dict[str, str] = {}
+    silent: list[str] = []
+    try:
+        if original is None or (original and not set_focus_on_activate(False)):
+            return {}
+        for sid in sorted(surfaces):
+            observed = ask(sid)
+            if observed == set() and not silent:
+                silent.append(sid)
+                continue
+            if not observed or len(observed) != 1 or not observed <= windows - {active, *answers}:
+                return {}
+            answers[observed.pop()] = sid
+        if silent:
+            if windows - set(answers) != {active} or ask(silent[0]) != set():
+                return {}
+            answers[active] = silent[0]
+        return answers
+    finally:
+        if original:
+            # A second signal must not leave the user's setting switched off.
+            held = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGHUP})
+            try:
+                if not set_focus_on_activate(True) and not set_focus_on_activate(True):
+                    print("ghostty-surfaces: could not switch misc:focus_on_activate back on",
+                          file=sys.stderr)
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, held)
+        sock.close()
+
+
+def _load(dir_fd: int) -> tuple[dict[str, str], dict]:
+    """The cached {window: surface}, and the failed tries for one desktop."""
+    try:
+        doc = json.loads(safe_fs.read_bytes(dir_fd, CACHE_NAME) or b"{}")
+    except (ValueError, RecursionError):
+        doc = {}
+    windows = doc.get("windows") if isinstance(doc, dict) else None
+    tries = doc.get("tries") if isinstance(doc, dict) else None
+    cached = {address: sids[0] for address, sids in windows.items()
+              if window_address(address) == address and isinstance(sids, list) and len(sids) == 1
+              and isinstance(sids[0], str) and SURFACE_ID.fullmatch(sids[0])
+              } if isinstance(windows, dict) else {}
+    return cached, tries if isinstance(tries, dict) else {}
+
+
+def _store(dir_fd: int, windows: dict[str, str], tries: dict | None = None) -> None:
+    doc: dict = {"windows": {address: [sid] for address, sid in windows.items()}}
+    if tries:
+        doc["tries"] = tries
+    safe_fs.write_bytes(dir_fd, CACHE_NAME,
+                        (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode())
+
+
+def _auto_map(dir_fd: int, name: str, windows: set[str], surfaces: dict[str, str]) -> dict[str, str]:
+    cached, tries = _load(dir_fd)
+    young = {sid for sid in surfaces.keys() - set(cached.values())
+             if (age := shell_age(surfaces[sid])) is None or age < SETTLE}
+    if young:
+        # Its window may not be listed yet. Decide nothing until the next save.
+        settled = surfaces.keys() - young == set(cached.values()) and cached.keys() <= windows
+        return cached if settled else {}
+    if len(surfaces) != len(windows):
+        # A tab can be on its way to another window, so forget the old places.
+        if cached or tries:
+            _store(dir_fd, {})
+        return {}
+    if len(windows) == 1:
+        return {}  # its only shell needs no map
+
+    known = {address: sid for address, sid in cached.items()
+             if address in windows and sid in surfaces}
+    if known.keys() == windows and set(known.values()) == surfaces.keys():
+        if known != cached:
+            _store(dir_fd, known)
+        return known
+
+    desktop = sorted(windows) + sorted(surfaces)
+    count = tries.get("count") if tries.get("set") == desktop else 0
+    count = count if isinstance(count, int) else 0
+    if count >= MAX_TRIES:
+        return {}
+    answers = _ask_quietly(name, windows, surfaces)
+    _store(dir_fd, answers, None if answers else {"set": desktop, "count": count + 1})
+    return answers
+
+
+def auto_surfaces(clients: list[dict], state_dir: str) -> dict[str, list[str]]:
+    """Map the shared process's windows without changing a tab, split, or focus."""
+    if not (shared := shared_process(clients)):
+        return {}
+    dir_fd = safe_fs.open_dir_chain(state_dir, create=True)
+    try:
+        # Saves of two names can overlap. One must not read the option while
+        # the other has it switched off.
+        fcntl.flock(dir_fd, fcntl.LOCK_EX)
+        return {address: [sid] for address, sid in _auto_map(dir_fd, *shared).items()}
+    finally:
+        os.close(dir_fd)
+
+
 def main(argv: list[str]) -> int:
-    if argv[1:] != ["map"]:
-        print("usage: ghostty_surfaces.py map < clients.json", file=sys.stderr)
+    auto = len(argv) == 3 and argv[1] == "auto"
+    if argv[1:] != ["map"] and not auto:
+        print("usage: ghostty_surfaces.py map | auto STATE_DIR  < clients.json", file=sys.stderr)
         return 2
     try:
         raw = sys.stdin.read(MAX_CLIENT_BYTES + 1)
@@ -268,11 +450,20 @@ def main(argv: list[str]) -> int:
     if not isinstance(clients, list):
         print("ghostty-surfaces: expected a JSON client list", file=sys.stderr)
         return 2
-    print(json.dumps(map_surfaces(clients), sort_keys=True, separators=(",", ":")))
+    try:
+        mapping = auto_surfaces(clients, argv[2]) if auto else map_surfaces(clients)
+    except (OSError, safe_fs.Refused, safe_fs.TooLarge) as exc:
+        print(f"ghostty-surfaces: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(mapping, sort_keys=True, separators=(",", ":")))
     return 0
 
 
 def _interrupt(signum, _frame) -> None:
+    # systemd and `timeout` can both signal this process. A repeat must not
+    # interrupt the cleanup that the first one started.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
     raise SystemExit(128 + signum)
 
 
