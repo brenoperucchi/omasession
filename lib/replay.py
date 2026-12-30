@@ -932,6 +932,11 @@ def profile_in_use(prefs: Path, comm_name: str) -> bool:
     return False
 
 
+def linked_profile(folder: Path) -> bool:
+    """A profile the restore neither reads nor writes: part of it is a link."""
+    return any(p.is_symlink() for p in (folder, folder / "Preferences", folder / "Sessions"))
+
+
 @contextlib.contextmanager
 def pinned_dir(path: Path):
     """Hold `path` open while it is rewritten; OSError if it is a link.
@@ -971,7 +976,7 @@ def arm_browser_profile(app: str, profile: str = "Default") -> bool:
         return False
     folder = profile_root(app) / profile
     prefs = folder / "Preferences"
-    if folder.is_symlink() or prefs.is_symlink():
+    if linked_profile(folder):
         print(f"  ! {app} profile {profile!r} goes through a link; leaving it alone")
         return False
     if not prefs.is_file():
@@ -1052,7 +1057,8 @@ def repair_browser_session(app: str, want: int,
     state_dir = Path(os.environ.get("XDG_STATE_HOME",
                                     str(Path.home() / ".local/state"))) / "omasession"
     backups = state_dir / "browser-sessions" / app
-    counts = {p: session_window_count(root / p / "Sessions") for p in profiles}
+    counts = {p: 0 if linked_profile(root / p) else session_window_count(root / p / "Sessions")
+              for p in profiles}
     for profile in profiles:
         label = f"{app} session" if len(profiles) == 1 else f"{app} {profile} session"
         # arm_browser_profile already refused a running browser; checked again
@@ -1062,7 +1068,7 @@ def repair_browser_session(app: str, want: int,
             continue
         room = want - sum(n for p, n in counts.items() if p != profile)
         folder = root / profile
-        if folder.is_symlink() or (folder / "Sessions").is_symlink():
+        if linked_profile(folder):
             print(f"  {label}: left as is: the folder goes through a link")
             continue
         if not (folder / "Sessions").is_dir():
@@ -1148,6 +1154,9 @@ def restore_browser(app: str, specs: list[dict], titles: list[dict],
                   f"-- requesting their saved sessions")
             root = profile_root(app)
             for profile in profiles:
+                # Not even for the log: a link can lead to a pipe that never answers.
+                if linked_profile(root / profile):
+                    continue
                 for line in restore_log.profile_lines(root / profile / "Preferences",
                                                       root / profile / "Sessions",
                                                       session_window_count):

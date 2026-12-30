@@ -139,6 +139,49 @@ class ProfileCases(unittest.TestCase):
                     replay.repair_browser_session("helium", 2, ["Profile 1"])
                 repair.assert_not_called()
 
+    def test_a_linked_profile_is_not_read_for_the_log(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root, _other = self.linked_profile(tmp, "Preferences")
+            self.assertTrue(replay.linked_profile(root / "Profile 1"))
+            (root / "Default").mkdir()
+            spec = {"launch_cmd": "chromium", "browser_profiles": "Profile 1,Default",
+                    "workspace": 1}
+            with patch.object(replay, "profile_root", return_value=root), \
+                    patch.object(replay, "mapped", return_value=[]), \
+                    patch.object(replay.restore_log, "profile_lines", return_value=[]) as lines, \
+                    patch.object(replay, "arm_browser_profile", side_effect=RuntimeError("stop")):
+                with self.assertRaises(RuntimeError):
+                    replay.restore_browser("chromium", [spec], [], set())
+            self.assertEqual([c.args[0].parent.name for c in lines.call_args_list], ["Default"])
+
+    def test_a_linked_sibling_does_not_shrink_the_repair(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Chromium"
+            (root / "Default" / "Sessions").mkdir(parents=True)
+            (root / "Profile 1").mkdir()
+            (root / "Profile 1" / "Sessions").symlink_to(root / "Default" / "Sessions")
+            with patch.object(replay, "profile_root", return_value=root), \
+                    patch.object(replay, "profile_in_use", return_value=False), \
+                    patch.object(replay, "session_window_count", return_value=1), \
+                    patch.object(replay, "repair_sessions", return_value="ok") as repair, \
+                    patch.dict(os.environ, {"XDG_STATE_HOME": tmp}):
+                replay.repair_browser_session("chromium", 4, ["Default", "Profile 1"])
+            self.assertEqual([c.args[2] for c in repair.call_args_list], [4])
+
+    def test_a_held_directory_refuses_links_and_survives_a_swap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            chosen, other = Path(tmp) / "chosen", Path(tmp) / "other"
+            chosen.mkdir()
+            other.mkdir()
+            (Path(tmp) / "link").symlink_to(other)
+            with self.assertRaises(OSError), replay.pinned_dir(Path(tmp) / "link"):
+                pass
+            with replay.pinned_dir(chosen) as held:
+                chosen.rename(Path(tmp) / "moved")
+                chosen.symlink_to(other)
+                (held / "Preferences").write_text("{}")
+            self.assertEqual(list(other.iterdir()), [])
+
     def test_repair_still_runs_under_a_linked_browser_directory(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             real = Path(tmp) / "disk"

@@ -8,10 +8,12 @@ SetWindowBounds3 for the windows that remain while Hyprland re-tiles.
 
 from __future__ import annotations
 
+import os
 import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
@@ -289,6 +291,26 @@ class RepairProfile(unittest.TestCase):
         self.assertIn("1 -> 4", note)
         self.assertIn("encrypted copy exists", note)
         self.assertEqual(S.session_window_count(self.sessions), 4)
+
+    def test_a_link_swapped_in_for_the_temp_file_changes_no_mode(self) -> None:
+        outside = self.sessions.parent / "elsewhere"
+        outside.write_bytes(b"other")
+        outside.chmod(0o644)
+        real_replace = os.replace
+        real_fsync = os.fsync
+
+        def swap(fd):
+            real_fsync(fd)
+            for tmp in self.sessions.glob(".omasession-*"):
+                tmp.unlink()
+                tmp.symlink_to(outside)
+
+        with patch.object(S.os, "fsync", side_effect=swap), \
+                patch.object(S.os, "replace", side_effect=real_replace):
+            S._write_atomic(self.sessions / "Session_200", b"new")
+
+        self.assertEqual(outside.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(outside.read_bytes(), b"other")
 
     def test_non_ascii_digits_in_the_name_are_not_a_session(self) -> None:
         (self.sessions / "Session_²").write_bytes(session(*four_windows()))

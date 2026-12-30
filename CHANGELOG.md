@@ -6,7 +6,7 @@ request.
 
 ## 0.6.10 (2026-12-30)
 
-- Restore no longer rewrites browser state through a link. If a profile folder, its `Preferences`, its `Sessions` folder or the newest session file is a symbolic link, it is left as it is and the restore log says so, because the link could point into another profile. A browser data directory that is itself a link still works. Thanks to HANCORE-linux for the report in the marketplace review.
+- Restore no longer rewrites browser state through a link. If a profile folder, its `Preferences`, its `Sessions` folder or the newest session file is a symbolic link, it is left as it is and the restore log says so, because the link could point into another profile. Tabs and windows of a linked profile may not come back. A browser data directory that is itself a link still works. Thanks to HANCORE-linux for the report in the marketplace review.
 
 ## 0.6.9 (2026-12-22)
 

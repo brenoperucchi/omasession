@@ -199,10 +199,10 @@ def _write_atomic(path: Path, content: bytes) -> None:
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".omasession-")
     try:
         with os.fdopen(fd, "wb") as fh:
+            os.fchmod(fh.fileno(), 0o600)
             fh.write(content)
             fh.flush()
             os.fsync(fh.fileno())
-        os.chmod(tmp, 0o600)
         os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
@@ -216,7 +216,7 @@ def session_window_count(sessions: Path) -> int:
         return 0
     path = files[-1][1]
     try:
-        if path.stat().st_size > MAX_SESSION_BYTES:
+        if path.is_symlink() or path.stat().st_size > MAX_SESSION_BYTES:
             return 0
         return len(open_windows(path.read_bytes()))
     except (OSError, ValueError):
